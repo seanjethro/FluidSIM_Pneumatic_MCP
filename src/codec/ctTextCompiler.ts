@@ -1421,6 +1421,16 @@ export function serializeDocumentToCtContainer(document: CircuitDocument): {
     edgeMetaByKey.set(key, { kind: bp.kind, fromPid: bp.portA, toPid: bp.portB, isManifoldLink: true });
   }
 
+  // Defense-in-depth: FluidSIM 4.5 allows strictly ONE CON wire per PConnection/EConnection gate.
+  // If any non-collapsed port object receives >= 2 incident edges, auto-insert a 3-gate T-junction
+  // chain in front of that port so no single port ever receives multiple CON wires.
+  const pendingEdges: Array<{
+    key: string;
+    kind: 'PLine' | 'ELine';
+    fromPid: number;
+    toPid: number;
+    edgeId: string;
+  }> = [];
   for (const edge of laidOut.connections) {
     if (collapsedEdgeIds.has(edge.id)) continue;
     const fromPid =
@@ -1430,12 +1440,116 @@ export function serializeDocumentToCtContainer(document: CircuitDocument): {
       portObjIdByEdgeEnd.get(`${edge.id}::to`) ??
       portObjIdByCompPort.get(`${edge.to.componentId}::${edge.to.port}`);
     if (fromPid === undefined || toPid === undefined) continue;
-    routingEdges.push({ key: edge.id, fromPortId: fromPid, toPortId: toPid });
-    edgeMetaByKey.set(edge.id, {
+    pendingEdges.push({
+      key: edge.id,
       kind: edge.domain === 'electrical' ? 'ELine' : 'PLine',
       fromPid,
       toPid,
       edgeId: edge.id,
+    });
+  }
+
+  const incidentByPid = new Map<number, Array<{ idx: number; end: 'fromPid' | 'toPid' }>>();
+  pendingEdges.forEach((pe, idx) => {
+    const a = incidentByPid.get(pe.fromPid) ?? [];
+    a.push({ idx, end: 'fromPid' });
+    incidentByPid.set(pe.fromPid, a);
+    const b = incidentByPid.get(pe.toPid) ?? [];
+    b.push({ idx, end: 'toPid' });
+    incidentByPid.set(pe.toPid, b);
+  });
+
+  for (const [origPid, refs] of incidentByPid.entries()) {
+    if (refs.length <= 1) continue;
+    const origPort = routingPorts.get(origPid);
+    const origObj = emittedObjects[origPid];
+    if (!origPort || !origObj) continue;
+    const isElec = origObj.cls === 'EConnection';
+    const triCls = isElec ? 'ETriconnection' : 'PTriconnection';
+    const connCls = isElec ? 'EConnection' : 'PConnection';
+    const lineKind: 'ELine' | 'PLine' = isElec ? 'ELine' : 'PLine';
+    const half = 6144;
+    const normalVec =
+      origPort.exitNormal === 'N'
+        ? { dx: 0, dy: -1 }
+        : origPort.exitNormal === 'S'
+          ? { dx: 0, dy: 1 }
+          : origPort.exitNormal === 'W'
+            ? { dx: -1, dy: 0 }
+            : { dx: 1, dy: 0 };
+
+    let upstreamPid = origPid;
+    for (let k = 0; k < refs.length - 1; k++) {
+      const dist = (k + 1) * 14336;
+      const sx = Math.max(printable.minX + half, Math.min(printable.maxX - half, origPort.cx + normalVec.dx * dist));
+      const sy = Math.max(originOffsetY + half, Math.min(printable.maxY - half - 4096, origPort.cy + normalVec.dy * dist));
+      const tapObjId = pushObj({
+        cls: triCls,
+        x1: sx - half,
+        y1: sy - half,
+        x2: sx + half,
+        y2: sy + half,
+        rot: 0,
+        flip: 0,
+        flags: 6553603,
+        props: [
+          ' F con_descr1 x_offset I 0',
+          ' F con_descr1 y_offset I 0',
+          ' F con_descr2 x_offset I 0',
+          ' F con_descr2 y_offset I 0',
+          ' F con_descr3 x_offset I 0',
+          ' F con_descr3 y_offset I 0',
+        ],
+      });
+      routingObstacles.push({ ownerId: tapObjId, cls: triCls, x1: sx - half, y1: sy - half, x2: sx + half, y2: sy + half });
+
+      const gPids: number[] = [];
+      for (let g = 1; g <= 3; g++) {
+        const pProps = connCls === 'PConnection' ? buildPConnectionProps({ exType: 'EX0' }) : [];
+        const pid = pushObj({
+          cls: connCls,
+          x1: sx - 5120,
+          y1: sy - 5120,
+          x2: sx + 5120,
+          y2: sy + 5120,
+          rot: 0,
+          flip: 0,
+          flags: 6553603,
+          props: pProps,
+        });
+        emittedGates.push({ gateNum: g, parentId: tapObjId, childId: pid });
+        routingPorts.set(pid, {
+          objId: pid,
+          parentId: tapObjId,
+          cls: connCls,
+          cx: sx,
+          cy: sy,
+          hidden: false,
+          exitNormal: g === 1 ? 'W' : g === 2 ? 'N' : 'E',
+        });
+        gPids.push(pid);
+      }
+      // Bridge upstreamPid -> gPids[0]
+      const bKey = `__auto_fanout_${origPid}_${k}`;
+      routingEdges.push({ key: bKey, fromPortId: upstreamPid, toPortId: gPids[0], isManifoldBridge: true });
+      edgeMetaByKey.set(bKey, { kind: lineKind, fromPid: upstreamPid, toPid: gPids[0], isManifoldLink: true });
+      // Rewire refs[k] -> gPids[1]
+      pendingEdges[refs[k].idx][refs[k].end] = gPids[1];
+      // Carry chain forward via gPids[2]
+      upstreamPid = gPids[2];
+    }
+    // Rewire final ref -> upstreamPid
+    const lastRef = refs[refs.length - 1];
+    pendingEdges[lastRef.idx][lastRef.end] = upstreamPid;
+  }
+
+  for (const pe of pendingEdges) {
+    routingEdges.push({ key: pe.key, fromPortId: pe.fromPid, toPortId: pe.toPid });
+    edgeMetaByKey.set(pe.key, {
+      kind: pe.kind,
+      fromPid: pe.fromPid,
+      toPid: pe.toPid,
+      edgeId: pe.edgeId,
     });
   }
 
@@ -1565,8 +1679,16 @@ export function serializeDocumentToCtContainer(document: CircuitDocument): {
     preserved.kind === 'fluidsim-4.5-ct' &&
     !(isA3 && isDefaultA4Header(preserved.headerLinesB64));
 
+  const keepPreview = preserved && preserved.kind === 'fluidsim-4.5-ct';
+
   return {
     ...(keepHeader ? { headerLinesB64: preserved.headerLinesB64, profile: preserved.profile } : {}),
+    ...(keepPreview
+      ? {
+          previewBlockB64: preserved.previewBlockB64,
+          ...(preserved.fsPreviewBlock !== undefined ? { fsPreviewBlock: preserved.fsPreviewBlock } : {}),
+        }
+      : {}),
     ctBody: bodyLines.join('\n'),
     trailerText,
   };
@@ -1723,6 +1845,9 @@ export function verifyCtVisualLayoutInvariants(
             `${obj.cls}#O${obj.objId} emits polyline "L ..." AFTER scalar/field property (triggers FluidSIM Unknown file format).`,
           );
         }
+        if (!/^L -?\d+ -?\d+ -?\d+ -?\d+$/.test(p.trim())) {
+          formatErrors.push(`${obj.cls}#O${obj.objId} emits malformed polyline "${p.slice(0, 60)}".`);
+        }
         continue;
       }
       seenNonLProp = true;
@@ -1784,6 +1909,32 @@ export function verifyCtVisualLayoutInvariants(
       if (!Number.isInteger(idx) || !symIds.has(idx)) {
         missingSymbols.push({ cls: obj.cls, objId: obj.objId, prop: 'dxf_prim_list2', symIdx: idx });
       }
+    }
+  }
+
+  // Verify every CON wire references valid matching port classes and no port receives > 1 CON wire
+  const objById = new Map<number, RawCtObject>(ast.objects.map((o) => [o.objId, o]));
+  const conCountByPort = new Map<number, number>();
+  for (const conn of ast.connections) {
+    const oa = objById.get(conn.portObjA);
+    const ob = objById.get(conn.portObjB);
+    const expectedCls = conn.kind === 'ELine' ? 'EConnection' : conn.kind === 'PLine' ? 'PConnection' : null;
+    if (!oa || !ob) {
+      formatErrors.push(`CON ${conn.kind} ${conn.portObjA} ${conn.portObjB} references missing object.`);
+    } else if (expectedCls && (oa.cls !== expectedCls || ob.cls !== expectedCls)) {
+      formatErrors.push(
+        `CON ${conn.kind} ${conn.portObjA} ${conn.portObjB} connects wrong classes (${oa.cls} -> ${ob.cls}).`,
+      );
+    }
+    conCountByPort.set(conn.portObjA, (conCountByPort.get(conn.portObjA) ?? 0) + 1);
+    conCountByPort.set(conn.portObjB, (conCountByPort.get(conn.portObjB) ?? 0) + 1);
+  }
+  for (const [pid, cnt] of conCountByPort.entries()) {
+    if (cnt > 1) {
+      const po = objById.get(pid);
+      formatErrors.push(
+        `${po?.cls ?? 'Port'}#O${pid} is referenced by ${cnt} CON wires (FluidSIM 4.5 allows strictly 1 wire per port gate).`,
+      );
     }
   }
 

@@ -19,10 +19,16 @@ import {
 } from '../codec/ctValveCompiler';
 import { normalizeCircuitTopology } from '../authoring/topologyNormalizer';
 import { serializeCircuitDocument } from '../codec/ctSerializer';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { parseCircuitBuffer } from '../codec/ctParser';
-import { decodeCtContainer } from '../codec/ctBinaryCodec';
+import { decodeCtContainer, verifyCtPayloadLinearBounds } from '../codec/ctBinaryCodec';
 import { verifyCtVisualLayoutInvariants } from '../codec/ctTextCompiler';
 import { validateCircuitStatic } from '../simulator/validator';
+import { generateCircuitFromSpec } from '../authoring/specGenerator';
+import { WorkspaceGuard } from '../safety/workspaceGuard';
+import { handleCircuitApplyPatch } from '../mcp/tools/authorTools';
 
 test('D4 orientation algebra: all 16 (rot x FLIPPED) combinations preserve box bounds, port invariance, and reflection-safe arc reversal', () => {
   const rots: RotationDeg[] = [0, 90, 180, 270];
@@ -444,4 +450,99 @@ test('FluidSIM 4.5 format & solver regression: numeric BEGINSYM, L-before-S, zer
   assert.equal(reparsedPneu.metadata.allowExternalElectricalSheet, true);
   const pneuVal = validateCircuitStatic(reparsedPneu);
   assert.equal(pneuVal.valid, true, `Reparsed pneumatic-only .ct should pass static validation: ${JSON.stringify(pneuVal)}`);
+});
+
+test('Single-wire-per-port invariant on parallel/repeated step rungs, golden .ct WMF/BEGIN_FSPREVIEW preservation on patch, binary linear bounds, and PATCH_UNKNOWN_OP error', () => {
+  // 1. Parallel final-step NC switches (A-B-) and repeated solenoid steps (A+ A- A+ B+ B- A-) emit 0 multi-wire ports
+  const testSpecs: Array<[string, Parameters<typeof generateCircuitFromSpec>[0]]> = [
+    [
+      'single_acting_dwell_sim.ct',
+      {
+        title: 'Single Acting Dwell Simultaneous',
+        actuators: [
+          { label: 'A', type: 'single-acting', strokeMm: 50, throttles: true },
+          { label: 'B', type: 'double-acting', strokeMm: 100, throttles: true },
+        ],
+        sequence: ['A+', 'WAIT:500ms', 'B+', 'A-B-'],
+        controlMethod: 'electro-pneumatic-step-chain',
+        startMode: 'continuous',
+        includeEStop: true,
+      },
+    ],
+    [
+      'repeated_solenoid_steps.ct',
+      {
+        title: 'Repeated Solenoid Steps',
+        actuators: [
+          { label: 'A', type: 'double-acting', strokeMm: 100 },
+          { label: 'B', type: 'double-acting', strokeMm: 100 },
+        ],
+        sequence: ['A+', 'A-', 'A+', 'B+', 'B-', 'A-'],
+        controlMethod: 'electro-pneumatic-step-chain',
+        startMode: 'single-cycle',
+        includeEStop: true,
+      },
+    ],
+  ];
+  for (const [label, spec] of testSpecs) {
+    const doc = generateCircuitFromSpec(spec);
+    const bytes = serializeCircuitDocument(doc, { targetPath: label });
+    const lin = verifyCtPayloadLinearBounds(bytes, label);
+    assert.equal(lin.ok, true, `Linear LZ ring-buffer bounds failed for ${label}: ${JSON.stringify(lin)}`);
+    const dec = decodeCtContainer(bytes, label);
+    const vis = verifyCtVisualLayoutInvariants(dec.ctBody, dec.trailerText);
+    assert.equal(vis.ok, true, `Visual/format/F9 invariants failed for ${label}: ${JSON.stringify(vis)}`);
+    assert.equal(vis.formatErrors.length, 0, `Format errors for ${label}: ${JSON.stringify(vis.formatErrors)}`);
+    const rep = parseCircuitBuffer(bytes, label).document;
+    const val = validateCircuitStatic(rep);
+    assert.equal(val.valid, true, `Reparsed ${label} failed static validation: ${JSON.stringify(val)}`);
+  }
+
+  // 2. Patching a real golden .ct file with BEGIN_FSPREVIEW preserves WMF preview & BEGIN_FSPREVIEW losslessly
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'fsim-golden-patch-'));
+  try {
+    const repoRoot = path.resolve(process.cwd());
+    const goldenSrc = path.join(repoRoot, 'fixtures', 'golden', '06_electrical_latch_legacy.ct');
+    const targetPath = path.join(ws, 'g06_patch.ct');
+    fs.copyFileSync(goldenSrc, targetPath);
+
+    const origDec = decodeCtContainer(fs.readFileSync(targetPath), 'g06_patch.ct');
+    assert.ok(origDec.fsPreviewBlock && origDec.fsPreviewBlock.includes('BEGIN_FSPREVIEW'));
+    const origDoc = parseCircuitBuffer(fs.readFileSync(targetPath), 'g06_patch.ct').document;
+    const firstComp = origDoc.components[0];
+
+    const ctx = {
+      guard: new WorkspaceGuard({ workspaceRoot: ws }),
+      accessMode: 'authoring' as const,
+      maxPayloadBytes: 262144,
+      repoRoot,
+      serverVersion: '2.0.0',
+    };
+    const res = handleCircuitApplyPatch(ctx, {
+      path: 'g06_patch.ct',
+      operations: [{ op: 'set_label', componentId: firstComp.id, label: 'K99' }],
+    });
+    assert.equal(res.postconditionPassed, true);
+
+    const patchedBytes = fs.readFileSync(targetPath);
+    const patchedLin = verifyCtPayloadLinearBounds(patchedBytes, 'g06_patch.ct');
+    assert.equal(patchedLin.ok, true, `Patched golden06 failed linear LZ bounds: ${JSON.stringify(patchedLin)}`);
+    const patchedDec = decodeCtContainer(patchedBytes, 'g06_patch.ct');
+    assert.equal(patchedDec.previewBlockB64, origDec.previewBlockB64, 'WMF preview block must survive patch untouched');
+    assert.equal(patchedDec.fsPreviewBlock, origDec.fsPreviewBlock, 'BEGIN_FSPREVIEW block must survive patch untouched');
+    const patchedVis = verifyCtVisualLayoutInvariants(patchedDec.ctBody, patchedDec.trailerText);
+    assert.equal(patchedVis.formatErrors.length, 0, `Patched golden06 format errors: ${JSON.stringify(patchedVis.formatErrors)}`);
+
+    // 3. Unknown patch op throws structured EngineeringError PATCH_UNKNOWN_OP
+    assert.throws(
+      () =>
+        handleCircuitApplyPatch(ctx, {
+          path: 'g06_patch.ct',
+          operations: [{ op: 'unknown_bad_op' as unknown as 'set_label' }],
+        }),
+      (err: unknown) => (err as { code?: string })?.code === 'PATCH_UNKNOWN_OP',
+    );
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
 });

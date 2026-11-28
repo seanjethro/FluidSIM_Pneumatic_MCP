@@ -954,13 +954,23 @@ function buildElectroStepChain(
         addComp({ id: tNcId, type: 'relay_contact_nc', label: `T${N}`, params: {} });
         connect(sumNodeId, '2', tNcId, '11', 'electrical');
         connect(tNcId, '12', coilId, 'A1', 'electrical');
+      } else if (finalStep.motions.length === 1) {
+        const m = finalStep.motions[0];
+        const finalNcId = `LS_FINAL_NC_1_${m.endSensor}`;
+        addComp({ id: finalNcId, type: 'limit_switch_nc', label: m.endSensor, params: {} });
+        connect(sumNodeId, '2', finalNcId, '11', 'electrical');
+        connect(finalNcId, '12', coilId, 'A1', 'electrical');
       } else {
         // De Morgan: NOT(s1 AND s2 ...) === (NOT s1) OR (NOT s2) ... -> parallel NC limit switches
+        // Combine outputs cleanly through an electrical_junction so coilId.A1 receives strictly 1 wire.
+        const finalJoinId = `J_FINAL_${i + 1}`;
+        addComp({ id: finalJoinId, type: 'electrical_junction', params: {} });
+        connect(finalJoinId, '2', coilId, 'A1', 'electrical');
         finalStep.motions.forEach((m, mIdx) => {
           const finalNcId = `LS_FINAL_NC_${mIdx + 1}_${m.endSensor}`;
           addComp({ id: finalNcId, type: 'limit_switch_nc', label: m.endSensor, params: {} });
           connect(sumNodeId, '2', finalNcId, '11', 'electrical');
-          connect(finalNcId, '12', coilId, 'A1', 'electrical');
+          connect(finalNcId, '12', finalJoinId, mIdx === 0 ? '1' : '3', 'electrical');
         });
       }
     }
@@ -1077,13 +1087,22 @@ function buildElectroStepChain(
       addComp({ id: unusedSw, type: 'pushbutton_no', label: `MAN_${solLabel}`, params: { detent: false } });
       connect('BUS_24V', '2', unusedSw, '13', 'electrical');
       connect(unusedSw, '14', solId, 'A1', 'electrical');
+    } else if (stepNums.length === 1) {
+      const sNum = stepNums[0];
+      const contactId = `K${sNum}_OUT_${solLabel}`;
+      addComp({ id: contactId, type: 'relay_contact_no', label: `K${sNum}`, params: {} });
+      connect('BUS_24V', '2', contactId, '13', 'electrical');
+      connect(contactId, '14', solId, 'A1', 'electrical');
     } else {
-      for (const sNum of stepNums) {
+      const solJoinId = `J_OUT_${solLabel}`;
+      addComp({ id: solJoinId, type: 'electrical_junction', params: {} });
+      connect(solJoinId, '2', solId, 'A1', 'electrical');
+      stepNums.forEach((sNum, sIdx) => {
         const contactId = `K${sNum}_OUT_${solLabel}`;
         addComp({ id: contactId, type: 'relay_contact_no', label: `K${sNum}`, params: {} });
         connect('BUS_24V', '2', contactId, '13', 'electrical');
-        connect(contactId, '14', solId, 'A1', 'electrical');
-      }
+        connect(contactId, '14', solJoinId, sIdx === 0 ? '1' : '3', 'electrical');
+      });
     }
   }
 }

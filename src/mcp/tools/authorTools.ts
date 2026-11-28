@@ -422,6 +422,16 @@ function normalizePatchOperations(rawOps: readonly FlatPatchOpInput[]): CircuitP
           netId: raw.netId,
         };
       }
+      default: {
+        throw new EngineeringError({
+          category: 'InvalidTopology',
+          code: 'PATCH_UNKNOWN_OP',
+          message: `Patch op[${idx}] has unsupported op "${String((raw as { op?: unknown }).op)}".`,
+          offendingIds: [],
+          suggestedFix:
+            'Use one of: add_component, update_component, remove_component, connect, disconnect, set_distance_rule, set_label, set_port_terminator, set_net, remove_net.',
+        });
+      }
     }
   });
 }
