@@ -16,8 +16,14 @@
 
 ## Verification Commands
 ```bash
+npm run verify
+```
+Individual checks:
+```bash
 npm run typecheck
+npm run check-arch
 npm test
 npm run mcp -- doctor --json
 npm run inspect-ct -- --check-golden
 ```
+See `docs/VERIFICATION_AND_SIMULATION.md` for Trust Pyramid gates and FluidSIM 4.5 simulation parameter guidance.

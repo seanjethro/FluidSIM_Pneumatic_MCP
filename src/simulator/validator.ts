@@ -529,6 +529,26 @@ export function validateCircuitStatic(
             suggestedFix: `Set marker "${m.label}" positionMm within [0, ${maxSpan}].`,
           });
         }
+        if (m.beginMm !== undefined && (m.beginMm < 0 || m.beginMm > maxSpan)) {
+          findings.push({
+            severity: 'error',
+            category: 'PneumaticRuleViolation',
+            code: 'DISTANCE_RULE_OUT_OF_STROKE',
+            message: `Distance-rule marker "${m.label}" beginMm=${m.beginMm} ${unit} on ${comp.id} exceeds span (${maxSpan} ${unit}).`,
+            offendingIds: [comp.id],
+            suggestedFix: `Set marker "${m.label}" beginMm within [0, ${maxSpan}].`,
+          });
+        }
+        if (m.endMm !== undefined && (m.endMm < 0 || m.endMm > maxSpan)) {
+          findings.push({
+            severity: 'error',
+            category: 'PneumaticRuleViolation',
+            code: 'DISTANCE_RULE_OUT_OF_STROKE',
+            message: `Distance-rule marker "${m.label}" endMm=${m.endMm} ${unit} on ${comp.id} exceeds span (${maxSpan} ${unit}).`,
+            offendingIds: [comp.id],
+            suggestedFix: `Set marker "${m.label}" endMm within [0, ${maxSpan}].`,
+          });
+        }
       }
     }
 

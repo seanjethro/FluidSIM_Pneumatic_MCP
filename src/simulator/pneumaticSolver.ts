@@ -68,6 +68,24 @@ function pKey(cid: string, port: string): string {
   return `${cid}::${port}`;
 }
 
+function isDistanceMarkerActive(
+  m: { positionMm: number; toleranceMm?: number; beginMm?: number; endMm?: number },
+  pos: number,
+  strokeMm: number,
+  isInitial = false,
+): boolean {
+  if (typeof m.beginMm === 'number' || typeof m.endMm === 'number') {
+    const lo = typeof m.beginMm === 'number' ? m.beginMm : m.positionMm;
+    const hi = typeof m.endMm === 'number' ? m.endMm : m.positionMm;
+    const minPos = Math.min(lo, hi);
+    const maxPos = Math.max(lo, hi);
+    return pos >= minPos - 0.001 && pos <= maxPos + 0.001;
+  }
+  const isEndStop = m.positionMm <= 0.001 || m.positionMm >= strokeMm - 0.001;
+  const tol = isInitial ? (m.toleranceMm ?? 2) : isEndStop ? 0.25 : (m.toleranceMm ?? 2);
+  return Math.abs(pos - m.positionMm) <= tol;
+}
+
 function isDirectionalValve(type: ComponentNode['type']): boolean {
   return (
     type === 'valve_2_2' ||
@@ -123,8 +141,7 @@ export function createInitialPneumaticState(doc: CircuitDocument): PneumaticStat
           : 0;
       const activeMarkers: string[] = [];
       for (const m of c.distanceRule ?? []) {
-        const tol = m.toleranceMm ?? 2;
-        if (Math.abs(initialPositionMm - m.positionMm) <= tol) {
+        if (isDistanceMarkerActive(m, initialPositionMm, strokeMm, true)) {
           activeMarkers.push(m.label);
           activeSensorLabels.add(m.label);
           sensorDirectionByLabel[m.label] = 'idle';
@@ -776,6 +793,7 @@ export function stepPneumaticSolver(input: PneumaticTickInput): PneumaticTickOut
         const r2 = find(pKey(c.id, '2'));
         if (r1 !== targetRoot && r2 !== targetRoot) continue;
         const openingPct = typeof c.params.openingPct === 'number' ? c.params.openingPct : 50;
+        if (openingPct <= 0) return 0;
         factor = Math.min(factor, Math.max(0.05, openingPct / 100));
         continue;
       }
@@ -791,6 +809,7 @@ export function stepPneumaticSolver(input: PneumaticTickInput): PneumaticTickOut
         (cylOnPort2 && mode === 'fill') || (!cylOnPort2 && mode === 'exhaust') ? '1_to_2' : '2_to_1';
 
       if (flowDir !== freeDir) {
+        if (openingPct <= 0) return 0;
         factor = Math.min(factor, Math.max(0.05, openingPct / 100));
       }
     }
@@ -827,13 +846,34 @@ export function stepPneumaticSolver(input: PneumaticTickInput): PneumaticTickOut
     const boreMm = typeof c.params.pistonDiameterMm === 'number' ? c.params.pistonDiameterMm : 25;
     const rodMm = typeof c.params.rodDiameterMm === 'number' ? c.params.rodDiameterMm : 10;
     const extLoadN = typeof c.params.externalLoadN === 'number' ? c.params.externalLoadN : 0;
+    const movingMassKg = typeof c.params.movingMassKg === 'number' ? Math.max(0, c.params.movingMassKg) : 0;
+    const mountingAngleDeg = typeof c.params.mountingAngleDeg === 'number' ? c.params.mountingAngleDeg : 0;
+    const staticFriction = typeof c.params.staticFriction === 'number' ? Math.max(0, Math.min(2, c.params.staticFriction)) : 0;
+    const slidingFriction = typeof c.params.slidingFriction === 'number' ? Math.max(0, Math.min(2, c.params.slidingFriction)) : 0;
+    const internalLeakage = typeof c.params.internalLeakageLMinMpa === 'number' ? Math.max(0, c.params.internalLeakageLMinMpa) : 0;
+    const hasCushioning = c.params.cushioning === true;
 
     const areaCapMm2 = Math.PI * (boreMm / 2) ** 2;
     const areaRodMm2 =
       isSwivel || isRodless ? areaCapMm2 : Math.max(10, areaCapMm2 - Math.PI * (rodMm / 2) ** 2);
 
-    const pA = Math.max(0, getPortP(c.id, 'A'));
+    const pARaw = Math.max(0, getPortP(c.id, 'A'));
     const exhaustA = netExhaustConnected.get(find(pKey(c.id, 'A'))) === true;
+    const pBRaw = c.type === 'cylinder_single_acting' ? 0 : Math.max(0, getPortP(c.id, 'B'));
+
+    // Internal piston-seal leakage bleeds a fraction of differential pressure across the seal
+    const leakFrac = internalLeakage > 0 ? Math.min(0.85, internalLeakage * 0.04) : 0;
+    const pDiff = pARaw - pBRaw;
+    const pA = leakFrac > 0 && pDiff > 0 ? Math.max(0, pARaw - pDiff * leakFrac) : pARaw;
+    const pB = leakFrac > 0 && pDiff < 0 ? Math.max(0, pBRaw + pDiff * leakFrac) : pBRaw;
+
+    // Gravity component along stroke axis (90° = vertical lifting up, 270° = vertical pointing down)
+    const angleRad = (mountingAngleDeg * Math.PI) / 180;
+    const gravityLoadN = movingMassKg > 0 ? movingMassKg * 9.81 * Math.sin(angleRad) : 0;
+    const normalForceN = Math.max(15, movingMassKg * 9.81 * Math.abs(Math.cos(angleRad)) + Math.abs(extLoadN) * 0.25 + 15);
+    const isCurrentlyMoving = Math.abs(cs.velocityMmPerS) > 1;
+    const frictionCoeff = isCurrentlyMoving ? slidingFriction : staticFriction;
+    const frictionForceN = frictionCoeff > 0 ? frictionCoeff * normalForceN : 0;
 
     let netForceN = 0;
     let speedFactor = 1.0;
@@ -841,7 +881,13 @@ export function stepPneumaticSolver(input: PneumaticTickInput): PneumaticTickOut
 
     if (c.type === 'cylinder_single_acting') {
       const springN = typeof c.params.springForceN === 'number' ? c.params.springForceN : 25;
-      netForceN = pA * 0.1 * areaCapMm2 - springN - extLoadN;
+      const rawDriveN = pA * 0.1 * areaCapMm2 - springN - extLoadN - gravityLoadN;
+      netForceN =
+        frictionForceN > 0
+          ? Math.abs(rawDriveN) <= frictionForceN
+            ? 0
+            : rawDriveN - Math.sign(rawDriveN) * frictionForceN
+          : rawDriveN;
       if (netForceN > 5) {
         speedFactor = computeChamberFlowFactor(c.id, 'A', 'fill');
       } else if (netForceN < -5) {
@@ -849,9 +895,14 @@ export function stepPneumaticSolver(input: PneumaticTickInput): PneumaticTickOut
         speedFactor = computeChamberFlowFactor(c.id, 'A', 'exhaust');
       }
     } else {
-      const pB = Math.max(0, getPortP(c.id, 'B'));
       const exhaustB = netExhaustConnected.get(find(pKey(c.id, 'B'))) === true;
-      netForceN = pA * 0.1 * areaCapMm2 - pB * 0.1 * areaRodMm2 - extLoadN;
+      const rawDriveN = pA * 0.1 * areaCapMm2 - pB * 0.1 * areaRodMm2 - extLoadN - gravityLoadN;
+      netForceN =
+        frictionForceN > 0
+          ? Math.abs(rawDriveN) <= frictionForceN
+            ? 0
+            : rawDriveN - Math.sign(rawDriveN) * frictionForceN
+          : rawDriveN;
 
       if (netForceN > 5) {
         if (pB < 0.1 && !exhaustB) {
@@ -923,10 +974,29 @@ export function stepPneumaticSolver(input: PneumaticTickInput): PneumaticTickOut
       cs.overloadStallReported = false;
     }
 
-    if (!exhaustBlocked && Math.abs(netForceN) > 5) {
+    if (!exhaustBlocked && Math.abs(netForceN) > 5 && speedFactor > 0) {
       const forceRatio = Math.min(1.5, Math.abs(netForceN) / refForceN);
       const maxSpeed = isSwivel ? NOMINAL_MAX_SWIVEL_DEG_S : NOMINAL_MAX_SPEED_MM_S;
-      velocity = Math.sign(netForceN) * maxSpeed * speedScale * forceRatio * speedFactor;
+      let targetVelocity = Math.sign(netForceN) * maxSpeed * speedScale * forceRatio * speedFactor;
+
+      // Apply authentic end-position cushioning ramp inside final 10% of stroke when moving toward stop
+      if (hasCushioning && cs.strokeMm > 0) {
+        const cushionZone = cs.strokeMm * 0.1;
+        const distToStop = targetVelocity > 0 ? cs.strokeMm - cs.positionMm : cs.positionMm;
+        if (distToStop >= 0 && distToStop < cushionZone) {
+          const damp = 0.35 + 0.65 * (distToStop / cushionZone);
+          targetVelocity *= damp;
+        }
+      }
+
+      if (movingMassKg > 0) {
+        // Inertia-limited first-order acceleration lag proportional to payload mass (kg)
+        const tauSec = Math.min(1.2, 0.015 * movingMassKg);
+        const alpha = dtSec / (tauSec + dtSec);
+        velocity = cs.velocityMmPerS + (targetVelocity - cs.velocityMmPerS) * alpha;
+      } else {
+        velocity = targetVelocity;
+      }
     }
 
     if (velocity > 0 && cs.positionMm >= cs.strokeMm) velocity = 0;
@@ -982,9 +1052,7 @@ export function stepPneumaticSolver(input: PneumaticTickInput): PneumaticTickOut
     const motionDir: 'extending' | 'retracting' | 'idle' =
       velocity > 1 ? 'extending' : velocity < -1 ? 'retracting' : 'idle';
     for (const m of c.distanceRule ?? []) {
-      const isEndStop = m.positionMm <= 0.001 || m.positionMm >= cs.strokeMm - 0.001;
-      const tol = isEndStop ? 0.25 : (m.toleranceMm ?? 2);
-      if (Math.abs(cs.positionMm - m.positionMm) <= tol) {
+      if (isDistanceMarkerActive(m, cs.positionMm, cs.strokeMm, false)) {
         cs.activeMarkers.push(m.label);
         state.activeSensorLabels.add(m.label);
         state.sensorDirectionByLabel[m.label] = motionDir;

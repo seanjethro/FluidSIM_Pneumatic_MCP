@@ -193,6 +193,24 @@ function validateDistanceRuleMarkers(
         suggestedFix: `Set positionMm within [0, ${maxSpan}]${unit}.`,
       });
     }
+    if (m.beginMm !== undefined && (!Number.isFinite(m.beginMm) || m.beginMm < 0 || m.beginMm > maxSpan)) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'PREFLIGHT_MARKER_OUT_OF_STROKE',
+        message: `Patch op[${opIndex}] sets marker "${m.label}" beginMm=${m.beginMm}${unit} on "${compId}" outside [0, ${maxSpan}]${unit}.`,
+        offendingIds: [compId],
+        suggestedFix: `Set beginMm within [0, ${maxSpan}]${unit}.`,
+      });
+    }
+    if (m.endMm !== undefined && (!Number.isFinite(m.endMm) || m.endMm < 0 || m.endMm > maxSpan)) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'PREFLIGHT_MARKER_OUT_OF_STROKE',
+        message: `Patch op[${opIndex}] sets marker "${m.label}" endMm=${m.endMm}${unit} on "${compId}" outside [0, ${maxSpan}]${unit}.`,
+        offendingIds: [compId],
+        suggestedFix: `Set endMm within [0, ${maxSpan}]${unit}.`,
+      });
+    }
   }
 }
 

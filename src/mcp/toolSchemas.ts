@@ -9,6 +9,8 @@ const distanceMarkerSchema = z.object({
   label: z.string().min(1).describe('Sensor marker label (e.g. "a0", "a1").'),
   positionMm: z.number().min(0).describe('Stroke position in mm (or angle in degrees for swivel_drive).'),
   toleranceMm: z.number().positive().optional().describe('Detection window in mm or deg (default 2).'),
+  beginMm: z.number().min(0).optional().describe('Optional FluidSIM 4.5 distance-rule begin position in mm/deg.'),
+  endMm: z.number().min(0).optional().describe('Optional FluidSIM 4.5 distance-rule end position in mm/deg.'),
 });
 
 const actuationSideSchema = z.object({
@@ -332,7 +334,7 @@ export const circuitGenerateFromSpecInputShape = {
         type: z.enum(['double-acting', 'single-acting']).optional(),
         strokeMm: z.number().min(5).max(2000).optional(),
         throttles: z.boolean().optional(),
-        throttleOpeningPct: z.number().min(1).max(100).optional(),
+        throttleOpeningPct: z.number().min(0).max(100).optional(),
       }),
     )
     .min(1),
@@ -366,12 +368,22 @@ export const circuitValidateInputShape = {
 export const circuitSimulateInputShape = {
   path: z.string().min(1).describe('Workspace-relative circuit file path.'),
   inputs: z.array(simInputEventSchema).default([]),
-  durationMs: z.number().min(50).max(60000).default(5000),
+  durationMs: z.number().min(2).max(60000).default(5000),
   stepMs: z.number().min(2).max(100).default(10),
   includeSamples: z.boolean().default(false),
   sampleIntervalMs: z.number().min(10).max(5000).optional(),
   sampleLimit: z.number().int().min(1).max(500).optional().describe('Max sampled snapshots returned when includeSamples=true.'),
-  supplyPressureBar: z.number().min(0.5).max(12).optional(),
+  supplyPressureBar: z.number().min(0.5).max(12).optional().describe('Operating supply pressure override in bar (default 6.0).'),
+  timeFactor: z.number().min(0.1).max(100).optional().describe('Slow-motion playback factor metadata (e.g. 1=real-time, 5=1:5 slow motion).'),
+  initialStateOverridesJson: z
+    .string()
+    .optional()
+    .describe('Optional JSON object string with non-destructive initial settings: cylinderPositionsMm, detentStates, timerElapsedMs, counterCounts.'),
+  initialSnapshotJson: z
+    .string()
+    .optional()
+    .describe('Optional JSON snapshot returned by a prior call to resume single-step/paused execution.'),
+  includeSnapshot: z.boolean().default(false).describe('Return resumable snapshot in output for single-step/pause-resume workflows.'),
   cursor: z.string().optional().describe('Pagination cursor over event timeline.'),
   limit: z.number().int().min(1).max(500).optional().describe('Max timeline events returned.'),
   maxBytes: z.number().int().min(512).max(262144).optional(),
@@ -383,6 +395,11 @@ export const circuitVerifySequenceInputShape = {
   inputs: z.array(simInputEventSchema).min(1),
   durationMs: z.number().min(50).max(60000).optional(),
   stepMs: z.number().min(2).max(100).default(10),
+  supplyPressureBar: z.number().min(0.5).max(12).optional().describe('Operating supply pressure override in bar (default 6.0).'),
+  initialStateOverridesJson: z
+    .string()
+    .optional()
+    .describe('Optional JSON object string with non-destructive initial settings: cylinderPositionsMm, detentStates, timerElapsedMs, counterCounts.'),
   maxCycleMs: z.number().positive().optional(),
   allowRepeatCycles: z.boolean().optional().describe('Accept repeating copies of expectedSequence (for continuous mode).'),
   minCycles: z.number().int().min(1).max(20).optional().describe('Minimum repeating cycles required when allowRepeatCycles=true.'),

@@ -7,40 +7,208 @@ import type {
   SimOptions,
   SimResult,
   SimSample,
+  SimSnapshot,
+  StateDiagramSummary,
 } from '../contracts/simulation';
 import {
   buildElectricalStaticTopology,
   createInitialElectricalState,
   stepElectricalSolver,
+  type ElectricalState,
 } from './electricalSolver';
 import {
   buildPneumaticStaticTopology,
   createInitialPneumaticState,
   stepPneumaticSolver,
+  type PneumaticState,
 } from './pneumaticSolver';
 import { normalizeCircuitTopology } from '../authoring/topologyNormalizer';
 
+function isMarkerActiveAt(
+  m: { positionMm: number; toleranceMm?: number; beginMm?: number; endMm?: number },
+  pos: number,
+): boolean {
+  if (typeof m.beginMm === 'number' || typeof m.endMm === 'number') {
+    const lo = typeof m.beginMm === 'number' ? m.beginMm : m.positionMm;
+    const hi = typeof m.endMm === 'number' ? m.endMm : m.positionMm;
+    return pos >= Math.min(lo, hi) - 0.001 && pos <= Math.max(lo, hi) + 0.001;
+  }
+  const tol = m.toleranceMm ?? 2;
+  return Math.abs(pos - m.positionMm) <= tol;
+}
+
+function serializeSnapshot(
+  nextTick: number,
+  elapsedMs: number,
+  heldInputs: Set<string>,
+  processedInputIdx: Set<number>,
+  observedSequence: string[],
+  pneuState: PneumaticState,
+  elecState: ElectricalState,
+): SimSnapshot {
+  return {
+    nextTick,
+    elapsedMs,
+    heldInputs: [...heldInputs],
+    processedInputIndices: [...processedInputIdx],
+    observedSequence: [...observedSequence],
+    pneumatic: {
+      cylinders: structuredClone(pneuState.cylinders),
+      valves: structuredClone(pneuState.valves),
+      vacuum: structuredClone(pneuState.vacuum),
+      pressureSwitches: structuredClone(pneuState.pressureSwitches),
+      gauges: structuredClone(pneuState.gauges),
+      portPressures: { ...pneuState.portPressures },
+      timeDelayElapsedMs: { ...pneuState.timeDelayElapsedMs },
+      activeSensorLabels: [...pneuState.activeSensorLabels],
+      sensorDirectionByLabel: { ...pneuState.sensorDirectionByLabel },
+    },
+    electrical: structuredClone(elecState),
+  };
+}
+
 export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {}): SimResult {
   const { document: doc } = normalizeCircuitTopology(rawDoc);
-  const durationMs = Math.max(50, Math.min(options.durationMs ?? 5000, 60_000));
   const stepMs = Math.max(2, Math.min(options.stepMs ?? 10, 100));
+  const durationMs = Math.max(stepMs, Math.min(options.durationMs ?? 5000, 60_000));
   const inputs: SimInputEvent[] = options.inputs ?? [];
   const includeSamples = options.includeSamples ?? false;
+  const includeSnapshot = options.includeSnapshot ?? false;
   const sampleIntervalMs = Math.max(stepMs, options.sampleIntervalMs ?? 100);
+  const timeFactor =
+    typeof options.timeFactor === 'number' && Number.isFinite(options.timeFactor) && options.timeFactor > 0
+      ? options.timeFactor
+      : 1;
 
   const elecTopology = buildElectricalStaticTopology(doc);
   const pneuTopology = buildPneumaticStaticTopology(doc);
-  const elecState = createInitialElectricalState(doc);
-  const pneuState = createInitialPneumaticState(doc);
+
+  let elecState: ElectricalState;
+  let pneuState: PneumaticState;
+  let startTick = 0;
+  let endTick = Math.floor(durationMs / stepMs);
+  const heldInputs = new Set<string>();
+  const processedInputIdx = new Set<number>();
+  const observedSequence: string[] = [];
+
+  if (options.initialSnapshot) {
+    const snap = options.initialSnapshot;
+    startTick = Math.max(0, snap.nextTick);
+    const ticksToRun = Math.max(1, Math.floor(durationMs / stepMs));
+    endTick = startTick + ticksToRun - 1;
+    for (const h of snap.heldInputs) heldInputs.add(h);
+    for (const idx of snap.processedInputIndices) processedInputIdx.add(idx);
+    observedSequence.push(...snap.observedSequence);
+    pneuState = {
+      cylinders: structuredClone(snap.pneumatic.cylinders),
+      valves: structuredClone(snap.pneumatic.valves),
+      vacuum: structuredClone(snap.pneumatic.vacuum),
+      pressureSwitches: structuredClone(snap.pneumatic.pressureSwitches),
+      gauges: structuredClone(snap.pneumatic.gauges),
+      portPressures: { ...snap.pneumatic.portPressures },
+      timeDelayElapsedMs: { ...snap.pneumatic.timeDelayElapsedMs },
+      activeSensorLabels: new Set(snap.pneumatic.activeSensorLabels),
+      sensorDirectionByLabel: { ...snap.pneumatic.sensorDirectionByLabel },
+    };
+    elecState = structuredClone(snap.electrical);
+  } else {
+    elecState = createInitialElectricalState(doc);
+    pneuState = createInitialPneumaticState(doc);
+
+    // Apply non-destructive FluidSIM 4.5 initial-state overrides
+    const overrides = options.initialStateOverrides;
+    if (overrides) {
+      if (overrides.cylinderPositionsMm) {
+        pneuState.activeSensorLabels.clear();
+        for (const k of Object.keys(pneuState.sensorDirectionByLabel)) {
+          delete pneuState.sensorDirectionByLabel[k];
+        }
+        for (const c of doc.components) {
+          const cs = pneuState.cylinders[c.id];
+          if (!cs) continue;
+          const ov =
+            overrides.cylinderPositionsMm[c.id] ??
+            (c.label ? overrides.cylinderPositionsMm[c.label] : undefined);
+          if (typeof ov === 'number' && Number.isFinite(ov)) {
+            cs.positionMm = Math.max(0, Math.min(cs.strokeMm, ov));
+            cs.lastEndReached =
+              cs.positionMm <= 0.5
+                ? 'retracted'
+                : cs.positionMm >= cs.strokeMm - 0.5
+                  ? 'extended'
+                  : 'mid';
+          }
+          cs.activeMarkers = [];
+          for (const m of c.distanceRule ?? []) {
+            if (isMarkerActiveAt(m, cs.positionMm)) {
+              cs.activeMarkers.push(m.label);
+              pneuState.activeSensorLabels.add(m.label);
+              pneuState.sensorDirectionByLabel[m.label] = 'idle';
+            }
+          }
+        }
+      }
+      if (overrides.detentStates) {
+        for (const c of doc.components) {
+          const ov =
+            overrides.detentStates[c.id] ??
+            (c.label ? overrides.detentStates[c.label] : undefined);
+          if (typeof ov === 'boolean') {
+            if (c.params.detent === true) {
+              elecState.detentLatched[c.id] = ov;
+            }
+            if (pneuState.valves[c.id] && (c.leftActuation?.type === 'detent' || c.rightActuation?.type === 'detent')) {
+              pneuState.valves[c.id].detentLatched = ov;
+            }
+          }
+        }
+      }
+      if (overrides.timerElapsedMs) {
+        for (const c of doc.components) {
+          const ov =
+            overrides.timerElapsedMs[c.id] ??
+            (c.label ? overrides.timerElapsedMs[c.label] : undefined);
+          if (typeof ov === 'number' && Number.isFinite(ov) && ov >= 0) {
+            if (c.type === 'timer_relay_on_delay') {
+              elecState.timerElapsedMs[c.id] = ov;
+            } else if (c.type === 'timer_relay_off_delay') {
+              elecState.offDelayRemainingMs[c.id] = ov;
+            } else if (c.type === 'time_delay_valve') {
+              pneuState.timeDelayElapsedMs[c.id] = ov;
+            }
+          }
+        }
+      }
+      if (overrides.counterCounts) {
+        for (const c of doc.components) {
+          const ov =
+            overrides.counterCounts[c.id] ??
+            (c.label ? overrides.counterCounts[c.label] : undefined);
+          if (typeof ov === 'number' && Number.isFinite(ov) && ov >= 0 && c.type === 'electrical_counter') {
+            elecState.counterCounts[c.id] = Math.floor(ov);
+          }
+        }
+      }
+    }
+  }
 
   const events: SimEventRecord[] = [];
   const samples: SimSample[] = [];
   const diagnostics: SimDiagnostic[] = [];
-  const observedSequence: string[] = [];
 
-  const totalTicks = Math.floor(durationMs / stepMs);
-  const heldInputs = new Set<string>();
-  const processedInputIdx = new Set<number>();
+  // Track State Diagram summary metrics continuously (even when includeSamples=false)
+  let peakPressureBar = 0;
+  let minVacuumBar = 0;
+  let totalSwitchTransitions = 0;
+  let sensorActivationCount = 0;
+  const actuatorBounds: Record<string, { min: number; max: number; peakSpeed: number }> = {};
+  for (const [cid, cs] of Object.entries(pneuState.cylinders)) {
+    actuatorBounds[cid] = {
+      min: cs.positionMm,
+      max: cs.positionMm,
+      peakSpeed: Math.abs(cs.velocityMmPerS),
+    };
+  }
 
   // Track previous electrical states for concise edge-only event logging
   const prevRelays: Record<string, boolean> = { ...elecState.relayCoilById };
@@ -50,7 +218,10 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
   const compByLabelOrId = (labelOrId: string) =>
     doc.components.filter((c) => c.id === labelOrId || c.label === labelOrId);
 
-  for (let tick = 0; tick <= totalTicks; tick++) {
+  let lastExecutedTick = startTick - 1;
+
+  for (let tick = startTick; tick <= endTick; tick++) {
+    lastExecutedTick = tick;
     const timeMs = tick * stepMs;
 
     // 1. Evaluate active scripted inputs for this tick
@@ -64,7 +235,6 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
         }
         if (timeMs >= ev.atMs && !processedInputIdx.has(idx)) {
           processedInputIdx.add(idx);
-          // Also toggle detent switches/valves on leading edge
           for (const c of compByLabelOrId(ev.label)) {
             if (c.params.detent === true) {
               elecState.detentLatched[c.id] = !elecState.detentLatched[c.id];
@@ -175,6 +345,7 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
         const cur = elecState.relayCoilById[c.id] ?? false;
         if (prevRelays[c.id] !== cur) {
           prevRelays[c.id] = cur;
+          totalSwitchTransitions++;
           events.push({
             tick,
             timeMs,
@@ -188,6 +359,7 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
         const cur = elecState.solenoidsById[c.id] ?? false;
         if (prevSolenoids[c.id] !== cur) {
           prevSolenoids[c.id] = cur;
+          totalSwitchTransitions++;
           events.push({
             tick,
             timeMs,
@@ -225,6 +397,7 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
     }
 
     for (const ev of pneuOut.events) {
+      if (ev.kind === 'valve_switched') totalSwitchTransitions++;
       events.push({
         tick,
         timeMs,
@@ -238,9 +411,25 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
       }
     }
 
+    // Update continuous State Diagram aggregates
+    for (const pVal of Object.values(pneuState.portPressures)) {
+      if (pVal > peakPressureBar) peakPressureBar = pVal;
+      if (pVal < minVacuumBar) minVacuumBar = pVal;
+    }
+    for (const [cid, cs] of Object.entries(pneuState.cylinders)) {
+      const b = actuatorBounds[cid];
+      if (b) {
+        if (cs.positionMm < b.min) b.min = cs.positionMm;
+        if (cs.positionMm > b.max) b.max = cs.positionMm;
+        const absV = Math.abs(cs.velocityMmPerS);
+        if (absV > b.peakSpeed) b.peakSpeed = absV;
+      }
+    }
+
     // Track newly triggered distance-rule sensors
     for (const s of pneuState.activeSensorLabels) {
       if (!prevSensors.has(s)) {
+        sensorActivationCount++;
         events.push({
           tick,
           timeMs,
@@ -254,7 +443,7 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
     prevSensors.clear();
     for (const s of pneuState.activeSensorLabels) prevSensors.add(s);
 
-    // Optional periodic sample snapshot
+    // Optional periodic sample snapshot (enriched FluidSIM State Diagram curves)
     if (includeSamples && timeMs % sampleIntervalMs === 0) {
       const cylSnap: SimSample['cylinders'] = {};
       for (const [cid, cs] of Object.entries(pneuState.cylinders)) {
@@ -266,7 +455,36 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
       }
       const valveSnap: SimSample['valves'] = {};
       for (const [vid, vs] of Object.entries(pneuState.valves)) {
-        valveSnap[vid] = { state: vs.state };
+        valveSnap[vid] = {
+          state: vs.state,
+          pilotLeftBar: Number(vs.pilotLeftBar.toFixed(2)),
+          pilotRightBar: Number(vs.pilotRightBar.toFixed(2)),
+        };
+      }
+      const timersSnap: Record<string, number> = {};
+      for (const [tid, ms] of Object.entries(elecState.timerElapsedMs)) {
+        if (ms > 0) timersSnap[tid] = ms;
+      }
+      for (const [tid, ms] of Object.entries(pneuState.timeDelayElapsedMs)) {
+        if (ms > 0) timersSnap[tid] = ms;
+      }
+      const countersSnap: Record<string, number> = {};
+      for (const [cid, cnt] of Object.entries(elecState.counterCounts)) {
+        if (doc.components.some((c) => c.id === cid && c.type === 'electrical_counter')) {
+          countersSnap[cid] = cnt;
+        }
+      }
+      const psSnap: Record<string, { active: boolean; pressureBar: number }> = {};
+      for (const [id, ps] of Object.entries(pneuState.pressureSwitches)) {
+        psSnap[id] = { active: ps.triggered, pressureBar: ps.pressureBar };
+      }
+      const gaugesSnap: Record<string, number> = {};
+      for (const [id, g] of Object.entries(pneuState.gauges)) {
+        gaugesSnap[id] = g.pressureBar;
+      }
+      const vacSnap: Record<string, { pressureBar: number; gripped: boolean }> = {};
+      for (const [id, v] of Object.entries(pneuState.vacuum)) {
+        vacSnap[id] = { pressureBar: v.pressureBar, gripped: v.gripped };
       }
       samples.push({
         tick,
@@ -275,6 +493,14 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
         valves: valveSnap,
         relays: { ...elecState.coilOutputsByLabel },
         solenoids: { ...elecState.solenoidsByLabel },
+        ...(Object.keys(timersSnap).length > 0 ? { timers: timersSnap } : {}),
+        ...(Object.keys(countersSnap).length > 0 ? { counters: countersSnap } : {}),
+        ...(Object.keys(psSnap).length > 0 ? { pressureSwitches: psSnap } : {}),
+        ...(Object.keys(gaugesSnap).length > 0 ? { gauges: gaugesSnap } : {}),
+        ...(Object.keys(vacSnap).length > 0 ? { vacuum: vacSnap } : {}),
+        ...(pneuState.activeSensorLabels.size > 0
+          ? { activeSensors: [...pneuState.activeSensorLabels] }
+          : {}),
       });
     }
 
@@ -340,6 +566,8 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
       };
     }
   }
+  const timersFinal: NonNullable<SimFinalState['timers']> = {};
+  const countersFinal: NonNullable<SimFinalState['counters']> = {};
   for (const c of doc.components) {
     if (
       c.type === 'relay_coil' ||
@@ -350,6 +578,26 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
       finalState.relays[c.id] = {
         label: c.label ?? c.id,
         energized: elecState.relayCoilById[c.id] ?? false,
+      };
+      if (c.type === 'timer_relay_on_delay' || c.type === 'timer_relay_off_delay') {
+        timersFinal[c.id] = {
+          label: c.label ?? c.id,
+          elapsedMs: elecState.timerElapsedMs[c.id] ?? 0,
+          ...(c.type === 'timer_relay_off_delay'
+            ? { remainingHoldMs: elecState.offDelayRemainingMs[c.id] ?? 0 }
+            : {}),
+        };
+      } else if (c.type === 'electrical_counter') {
+        countersFinal[c.id] = {
+          label: c.label ?? c.id,
+          count: elecState.counterCounts[c.id] ?? 0,
+          preset: typeof c.params.presetCount === 'number' ? c.params.presetCount : 3,
+        };
+      }
+    } else if (c.type === 'time_delay_valve') {
+      timersFinal[c.id] = {
+        label: c.label ?? c.id,
+        elapsedMs: pneuState.timeDelayElapsedMs[c.id] ?? 0,
       };
     } else if (c.type === 'valve_solenoid') {
       finalState.solenoids[c.id] = {
@@ -363,16 +611,59 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
       };
     }
   }
+  if (Object.keys(timersFinal).length > 0) finalState.timers = timersFinal;
+  if (Object.keys(countersFinal).length > 0) finalState.counters = countersFinal;
+
+  const stateDiagramSummary: StateDiagramSummary = {
+    timeFactor,
+    peakPressureBar: Number(peakPressureBar.toFixed(2)),
+    minVacuumBar: Number(minVacuumBar.toFixed(2)),
+    totalSwitchTransitions,
+    sensorActivationCount,
+    actuators: Object.fromEntries(
+      Object.entries(pneuState.cylinders).map(([cid, cs]) => {
+        const b = actuatorBounds[cid] ?? { min: cs.positionMm, max: cs.positionMm, peakSpeed: 0 };
+        return [
+          cid,
+          {
+            label: cs.label,
+            minPositionMm: Number(b.min.toFixed(2)),
+            maxPositionMm: Number(b.max.toFixed(2)),
+            peakSpeedMmPerS: Number(b.peakSpeed.toFixed(2)),
+            finalPct: Math.round((cs.positionMm / cs.strokeMm) * 100),
+          },
+        ];
+      }),
+    ),
+  };
+
+  const nextTick = lastExecutedTick + 1;
+  const elapsedMs = nextTick * stepMs;
 
   return {
     completed: true,
     durationMs,
     stepMs,
-    totalTicks,
+    totalTicks: Math.max(0, lastExecutedTick - startTick),
+    timeFactor,
     observedSequence,
     events,
     ...(includeSamples ? { samples } : {}),
+    stateDiagramSummary,
     diagnostics,
     finalState,
+    ...(includeSnapshot
+      ? {
+          snapshot: serializeSnapshot(
+            nextTick,
+            elapsedMs,
+            heldInputs,
+            processedInputIdx,
+            observedSequence,
+            pneuState,
+            elecState,
+          ),
+        }
+      : {}),
   };
 }

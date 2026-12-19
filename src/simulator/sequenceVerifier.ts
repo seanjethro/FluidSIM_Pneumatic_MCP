@@ -88,12 +88,15 @@ export function verifyCircuitSequence(
     stepMs,
     inputs: assertion.inputs,
     includeSamples: false,
+    ...(assertion.supplyPressureBar !== undefined ? { supplyPressureBar: assertion.supplyPressureBar } : {}),
+    ...(assertion.initialStateOverrides ? { initialStateOverrides: assertion.initialStateOverrides } : {}),
   });
 
   const expected = assertion.expectedSequence;
   const observed = sim.observedSequence;
 
   let mismatchIndex: number | null = null;
+  let mismatchObsCursor = 0;
   let cyclesObserved = 0;
 
   if (groups.length === 0) {
@@ -104,6 +107,7 @@ export function verifyCircuitSequence(
       const res = matchGroupAt(observed, obsCursor, groups[gIdx]);
       if (!res.matched) {
         mismatchIndex = gIdx;
+        mismatchObsCursor = obsCursor;
         break;
       }
       obsCursor += groups[gIdx].tokens.length;
@@ -111,6 +115,7 @@ export function verifyCircuitSequence(
     if (mismatchIndex === null) {
       if (obsCursor !== observed.length) {
         mismatchIndex = groups.length;
+        mismatchObsCursor = obsCursor;
       } else {
         cyclesObserved = 1;
       }
@@ -130,12 +135,14 @@ export function verifyCircuitSequence(
         break;
       } else {
         mismatchIndex = groupStep;
+        mismatchObsCursor = obsCursor;
         break;
       }
     }
     cyclesObserved = Math.floor(groupStep / groups.length);
     if (mismatchIndex === null && cyclesObserved < minCycles) {
       mismatchIndex = groupStep;
+      mismatchObsCursor = obsCursor;
     }
   }
 
@@ -161,8 +168,8 @@ export function verifyCircuitSequence(
       const expGroup = groups[mismatchIndex % Math.max(1, groups.length)];
       const expToken = !allowRepeat && mismatchIndex >= groups.length ? '<end-of-cycle>' : (expGroup?.raw ?? '<end-of-cycle>');
       const obsSlice = observed.slice(
-        Math.min(observed.length, mismatchIndex),
-        Math.min(observed.length, mismatchIndex + (expGroup?.tokens.length ?? 1)),
+        Math.min(observed.length, mismatchObsCursor),
+        Math.min(observed.length, mismatchObsCursor + (expGroup?.tokens.length ?? 1)),
       );
       const obsToken = obsSlice.length > 0 ? obsSlice.join(',') : '<no-motion>';
       failureSummary = `Sequence mismatch at step ${mismatchIndex}: expected "${expToken}", observed "${obsToken}".`;
@@ -191,6 +198,8 @@ export function verifyCircuitSequence(
         { label, action: 'hold', atMs: triggerAtMs },
       ],
       includeSamples: false,
+      ...(assertion.supplyPressureBar !== undefined ? { supplyPressureBar: assertion.supplyPressureBar } : {}),
+      ...(assertion.initialStateOverrides ? { initialStateOverrides: assertion.initialStateOverrides } : {}),
     });
 
     const lateMotions = estopSim.events.filter(

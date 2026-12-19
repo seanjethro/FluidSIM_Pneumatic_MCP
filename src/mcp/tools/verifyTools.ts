@@ -1,4 +1,9 @@
-import type { SequenceAssertion, SimInputEvent } from '../../contracts/simulation';
+import type {
+  SequenceAssertion,
+  SimInitialStateOverrides,
+  SimInputEvent,
+  SimSnapshot,
+} from '../../contracts/simulation';
 import type { McpToolContext } from './context';
 import { loadCircuitFromWorkspace } from './context';
 import { validateCircuitStatic } from '../../simulator/validator';
@@ -6,6 +11,26 @@ import { collectCtVisualFindings } from '../../authoring/postconditionVerifier';
 import { simulateCircuit } from '../../simulator/simulator';
 import { verifyCircuitSequence } from '../../simulator/sequenceVerifier';
 import { paginateWithBudget } from '../../contracts/pagination';
+import { EngineeringError } from '../../contracts/errors';
+
+function parseJsonObject<T>(raw: string | undefined, code: string, label: string): T | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Expected a JSON object');
+    }
+    return parsed as T;
+  } catch (err) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code,
+      message: `Invalid ${label} JSON: ${err instanceof Error ? err.message : String(err)}`,
+      offendingIds: [],
+      suggestedFix: `Provide a valid JSON object string for ${label}.`,
+    });
+  }
+}
 
 export function handleCircuitValidate(
   ctx: McpToolContext,
@@ -45,12 +70,27 @@ export function handleCircuitSimulate(
     sampleIntervalMs?: number;
     sampleLimit?: number;
     supplyPressureBar?: number;
+    timeFactor?: number;
+    initialStateOverridesJson?: string;
+    initialSnapshotJson?: string;
+    includeSnapshot?: boolean;
     cursor?: string;
     limit?: number;
     maxBytes?: number;
   },
 ) {
   const { document, relativePath } = loadCircuitFromWorkspace(ctx, args.path);
+  const initialStateOverrides = parseJsonObject<SimInitialStateOverrides>(
+    args.initialStateOverridesJson,
+    'INVALID_INITIAL_STATE_OVERRIDES',
+    'initialStateOverridesJson',
+  );
+  const initialSnapshot = parseJsonObject<SimSnapshot>(
+    args.initialSnapshotJson,
+    'INVALID_SIM_SNAPSHOT',
+    'initialSnapshotJson',
+  );
+
   const sim = simulateCircuit(document, {
     inputs: args.inputs,
     durationMs: args.durationMs,
@@ -58,6 +98,10 @@ export function handleCircuitSimulate(
     includeSamples: args.includeSamples,
     sampleIntervalMs: args.sampleIntervalMs,
     supplyPressureBar: args.supplyPressureBar,
+    timeFactor: args.timeFactor,
+    initialStateOverrides,
+    initialSnapshot,
+    includeSnapshot: args.includeSnapshot,
   });
 
   const effectiveMaxBytes = Math.min(ctx.maxPayloadBytes, args.maxBytes ?? ctx.maxPayloadBytes);
@@ -98,25 +142,37 @@ export function handleCircuitSimulate(
     durationMs: sim.durationMs,
     stepMs: sim.stepMs,
     totalTicks: sim.totalTicks,
+    timeFactor: sim.timeFactor,
     observedSequence: sim.observedSequence,
     diagnostics: sim.diagnostics,
     finalState: sim.finalState,
+    ...(sim.stateDiagramSummary ? { stateDiagramSummary: sim.stateDiagramSummary } : {}),
     events: pagedEvents.items,
     eventsPage: pagedEvents.page,
     ...(samplesPayload ?? {}),
+    ...(sim.snapshot ? { snapshot: sim.snapshot } : {}),
   };
 }
 
 export function handleCircuitVerifySequence(
   ctx: McpToolContext,
-  args: SequenceAssertion & { path: string },
+  args: SequenceAssertion & { path: string; initialStateOverridesJson?: string },
 ) {
   const { document, relativePath } = loadCircuitFromWorkspace(ctx, args.path);
+  const initialStateOverrides =
+    args.initialStateOverrides ??
+    parseJsonObject<SimInitialStateOverrides>(
+      args.initialStateOverridesJson,
+      'INVALID_INITIAL_STATE_OVERRIDES',
+      'initialStateOverridesJson',
+    );
   const result = verifyCircuitSequence(document, {
     expectedSequence: args.expectedSequence,
     inputs: args.inputs,
     durationMs: args.durationMs,
     stepMs: args.stepMs,
+    supplyPressureBar: args.supplyPressureBar,
+    initialStateOverrides,
     maxCycleMs: args.maxCycleMs,
     allowRepeatCycles: args.allowRepeatCycles,
     minCycles: args.minCycles,

@@ -46,6 +46,10 @@ export interface DistanceRuleMarker {
   positionMm: number;
   /** Optional detection window width in mm/deg (default 2). */
   toleranceMm?: number;
+  /** Optional authentic FluidSIM 4.5 distance-rule begin position (mm or deg). */
+  beginMm?: number;
+  /** Optional authentic FluidSIM 4.5 distance-rule end position (mm or deg). */
+  endMm?: number;
 }
 
 export interface ValveActuationSide {
