@@ -23,6 +23,7 @@ export const FLUIDSIM_CT_MAGIC_PREFIXES: readonly Buffer[] = [
 export const FLUIDSIM_CT_MARKER_LINE = Buffer.from('50c2e8b3557fcece', 'hex');
 
 export const FLUIDSIM_CT_XOR_KEY = 0x9a;
+export const MAX_DECOMPRESSED_CT_BYTES = 8 * 1024 * 1024;
 
 export interface CtCompressionProfile {
   extended: boolean;
@@ -194,6 +195,22 @@ export function parseCompressionProfile(unmasked: Buffer, filePath = ''): CtComp
   };
 }
 
+function assertDecompressedBudget(
+  currentLen: number,
+  addLen: number,
+  filePath: string,
+): void {
+  if (currentLen + addLen > MAX_DECOMPRESSED_CT_BYTES) {
+    throw new EngineeringError({
+      category: 'ParseError',
+      code: 'CT_DECOMPRESSED_SIZE_LIMIT',
+      message: `FluidSIM .ct payload in "${filePath || '<buffer>'}" exceeds the ${MAX_DECOMPRESSED_CT_BYTES}-byte decompression safety limit.`,
+      offendingIds: filePath ? [filePath] : [],
+      suggestedFix: 'Verify the .ct file is a genuine circuit and not a malformed or oversized archive.',
+    });
+  }
+}
+
 export function decompressCtPayload(maskedPayload: Buffer, filePath = ''): {
   profile: CtCompressionProfile;
   decompressed: Buffer;
@@ -224,7 +241,7 @@ export function decompressCtPayload(maskedPayload: Buffer, filePath = ''): {
   const longMax = 2 << shift;
 
   const ring = Buffer.alloc(W, 0);
-  if (profile.extended && profile.initRpos >= 14) {
+  if (profile.extended && profile.initRpos >= 14 && ringLimit > 14) {
     Buffer.from('       PREVIEW', 'latin1').copy(ring, 0);
   }
   let rpos = profile.initRpos % ringLimit;
@@ -246,6 +263,7 @@ export function decompressCtPayload(maskedPayload: Buffer, filePath = ''): {
           suggestedFix: 'Verify the .ct file is not corrupted or truncated.',
         });
       }
+      assertDecompressedBudget(out.length, n, filePath);
       for (let j = 0; j < n; j++) {
         const c = data[p + 1 + j];
         out.push(c);
@@ -265,6 +283,7 @@ export function decompressCtPayload(maskedPayload: Buffer, filePath = ''): {
       }
       const count = ((b & mask) << 8) | data[p + 1];
       const val = data[p + 2];
+      assertDecompressedBudget(out.length, count, filePath);
       for (let j = 0; j < count; j++) {
         out.push(val);
       }
@@ -286,6 +305,16 @@ export function decompressCtPayload(maskedPayload: Buffer, filePath = ''): {
       }
       const ref = ((b & mask) << 8) | data[p + 1];
       const len = data[p + 2];
+      if (len >= ringLimit) {
+        throw new EngineeringError({
+          category: 'ParseError',
+          code: 'CT_RING_OVERFLOW',
+          message: `Long-LZ match length ${len} exceeds ring buffer limit ${ringLimit} at offset ${p} in "${filePath || '<buffer>'}".`,
+          offendingIds: filePath ? [filePath] : [],
+          suggestedFix: 'Verify the .ct file header and stream are not corrupted.',
+        });
+      }
+      assertDecompressedBudget(out.length, len, filePath);
       for (let j = 0; j < len; j++) {
         tmp[j] = ring[(ref + j) % ringLimit];
       }
@@ -308,6 +337,16 @@ export function decompressCtPayload(maskedPayload: Buffer, filePath = ''): {
       }
       const len = (b >> shift) + 1;
       const ref = ((b & mask) << 8) | data[p + 1];
+      if (len >= ringLimit) {
+        throw new EngineeringError({
+          category: 'ParseError',
+          code: 'CT_RING_OVERFLOW',
+          message: `Short-LZ match length ${len} exceeds ring buffer limit ${ringLimit} at offset ${p} in "${filePath || '<buffer>'}".`,
+          offendingIds: filePath ? [filePath] : [],
+          suggestedFix: 'Verify the .ct file header and stream are not corrupted.',
+        });
+      }
+      assertDecompressedBudget(out.length, len, filePath);
       for (let j = 0; j < len; j++) {
         tmp[j] = ring[(ref + j) % ringLimit];
       }
@@ -531,10 +570,20 @@ export function verifyCtPayloadLinearBounds(maskedOrContainerBytes: Buffer, file
   const data = unmasked.subarray(headerLen);
 
   const shift = profile.indexBits - 8;
+  const W = profile.windowSize;
+  if (shift < 0 || shift > 6 || W < 64 || (W & (W - 1)) !== 0) {
+    throw new EngineeringError({
+      category: 'UnsupportedFormatVersion',
+      code: 'CT_INVALID_COMPRESSION_PARAMS',
+      message: `Invalid FluidSIM .ct compression parameters (W=${W}, indexBits=${profile.indexBits}) in "${filePath || '<buffer>'}".`,
+      offendingIds: filePath ? [filePath] : [],
+      suggestedFix: 'Save the circuit using Festo FluidSIM Pneumatics 4.5.',
+    });
+  }
   const mask = (1 << shift) - 1;
   const rleMax = 1 << shift;
   const longMax = profile.extended ? 2 << shift : rleMax;
-  const ringLimit = profile.windowSize - 1;
+  const ringLimit = W - 1;
 
   let rpos = profile.initRpos % ringLimit;
   let maxFilled = profile.initRpos;
@@ -544,11 +593,23 @@ export function verifyCtPayloadLinearBounds(maskedOrContainerBytes: Buffer, file
   let uninitializedReads = 0;
   let maxRefEnd = 0;
   let lzTokenCount = 0;
+  let totalOutBytes = 0;
 
   while (p < data.length) {
     const b = data[p];
     if (b >= 0x80) {
       const n = b - 0x80;
+      if (p + 1 + n > data.length) {
+        throw new EngineeringError({
+          category: 'ParseError',
+          code: 'CT_STREAM_TRUNCATED_LITERAL',
+          message: `Truncated literal run at offset ${p} in "${filePath || '<buffer>'}".`,
+          offendingIds: filePath ? [filePath] : [],
+          suggestedFix: 'Verify the .ct file is not corrupted or truncated.',
+        });
+      }
+      assertDecompressedBudget(totalOutBytes, n, filePath);
+      totalOutBytes += n;
       for (let j = 0; j < n; j++) {
         rpos++;
         if (rpos > maxFilled) maxFilled = rpos;
@@ -560,15 +621,46 @@ export function verifyCtPayloadLinearBounds(maskedOrContainerBytes: Buffer, file
       }
       p += 1 + n;
     } else if (b < rleMax) {
+      if (p + 3 > data.length) {
+        throw new EngineeringError({
+          category: 'ParseError',
+          code: 'CT_STREAM_TRUNCATED_RLE',
+          message: `Truncated RLE token at offset ${p} in "${filePath || '<buffer>'}".`,
+          offendingIds: filePath ? [filePath] : [],
+          suggestedFix: 'Verify the .ct file is not corrupted or truncated.',
+        });
+      }
       const count = ((b & mask) << 8) | data[p + 1];
+      assertDecompressedBudget(totalOutBytes, count, filePath);
+      totalOutBytes += count;
       if (count <= profile.maxLen && rpos + count < ringLimit) {
         rpos += count;
         if (rpos > maxFilled) maxFilled = rpos;
       }
       p += 3;
     } else if (b < longMax) {
+      if (p + 3 > data.length) {
+        throw new EngineeringError({
+          category: 'ParseError',
+          code: 'CT_STREAM_TRUNCATED_LONG_LZ',
+          message: `Truncated long-LZ token at offset ${p} in "${filePath || '<buffer>'}".`,
+          offendingIds: filePath ? [filePath] : [],
+          suggestedFix: 'Verify the .ct file is not corrupted or truncated.',
+        });
+      }
       const ref = ((b & mask) << 8) | data[p + 1];
       const len = data[p + 2];
+      if (len >= ringLimit) {
+        throw new EngineeringError({
+          category: 'ParseError',
+          code: 'CT_RING_OVERFLOW',
+          message: `Long-LZ match length ${len} exceeds ring buffer limit ${ringLimit} at offset ${p} in "${filePath || '<buffer>'}".`,
+          offendingIds: filePath ? [filePath] : [],
+          suggestedFix: 'Verify the .ct file header and stream are not corrupted.',
+        });
+      }
+      assertDecompressedBudget(totalOutBytes, len, filePath);
+      totalOutBytes += len;
       lzTokenCount++;
       const refEnd = ref + len;
       if (refEnd > maxRefEnd) maxRefEnd = refEnd;
@@ -583,8 +675,28 @@ export function verifyCtPayloadLinearBounds(maskedOrContainerBytes: Buffer, file
       if (rpos > maxFilled) maxFilled = rpos;
       p += 3;
     } else {
+      if (p + 2 > data.length) {
+        throw new EngineeringError({
+          category: 'ParseError',
+          code: 'CT_STREAM_TRUNCATED_SHORT_LZ',
+          message: `Truncated short-LZ token at offset ${p} in "${filePath || '<buffer>'}".`,
+          offendingIds: filePath ? [filePath] : [],
+          suggestedFix: 'Verify the .ct file is not corrupted or truncated.',
+        });
+      }
       const len = (b >> shift) + 1;
       const ref = ((b & mask) << 8) | data[p + 1];
+      if (len >= ringLimit) {
+        throw new EngineeringError({
+          category: 'ParseError',
+          code: 'CT_RING_OVERFLOW',
+          message: `Short-LZ match length ${len} exceeds ring buffer limit ${ringLimit} at offset ${p} in "${filePath || '<buffer>'}".`,
+          offendingIds: filePath ? [filePath] : [],
+          suggestedFix: 'Verify the .ct file header and stream are not corrupted.',
+        });
+      }
+      assertDecompressedBudget(totalOutBytes, len, filePath);
+      totalOutBytes += len;
       lzTokenCount++;
       const refEnd = ref + len;
       if (refEnd > maxRefEnd) maxRefEnd = refEnd;

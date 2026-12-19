@@ -549,6 +549,26 @@ export function validateCircuitStatic(
             suggestedFix: `Set marker "${m.label}" endMm within [0, ${maxSpan}].`,
           });
         }
+        if (m.beginMm !== undefined && m.endMm !== undefined && m.beginMm > m.endMm) {
+          findings.push({
+            severity: 'error',
+            category: 'PneumaticRuleViolation',
+            code: 'INVALID_DISTANCE_RULE_WINDOW',
+            message: `Distance-rule marker "${m.label}" on ${comp.id} has inverted window beginMm=${m.beginMm} > endMm=${m.endMm}.`,
+            offendingIds: [comp.id],
+            suggestedFix: `Ensure beginMm <= endMm for marker "${m.label}".`,
+          });
+        }
+        if (m.toleranceMm !== undefined && (!Number.isFinite(m.toleranceMm) || m.toleranceMm <= 0)) {
+          findings.push({
+            severity: 'error',
+            category: 'PneumaticRuleViolation',
+            code: 'INVALID_DISTANCE_RULE_WINDOW',
+            message: `Distance-rule marker "${m.label}" on ${comp.id} has invalid toleranceMm=${m.toleranceMm}.`,
+            offendingIds: [comp.id],
+            suggestedFix: `Set a positive finite toleranceMm for marker "${m.label}".`,
+          });
+        }
       }
     }
 

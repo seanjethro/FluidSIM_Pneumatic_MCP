@@ -234,7 +234,7 @@ function buildTrackCoords(
   allCandidates.sort((a, b) => a - b);
   for (const c of allCandidates) {
     if (c < minBound || c > maxBound) continue;
-    if (tracks.some((t) => Math.abs(t - c) < 5600)) continue;
+    if (tracks.some((t) => Math.abs(t - c) < 2560)) continue;
     tracks.push(c);
   }
   tracks.sort((a, b) => a - b);
@@ -308,6 +308,9 @@ export function routeCtConnections(input: {
   const routedHoriz: HorizSeg[] = [];
   const routedVert: VertSeg[] = [];
   const allPorts = Array.from(ports.values()).filter((p) => CHECKED_PORT_CLASSES.has(p.cls));
+  const junctionOwners = new Set<number>(
+    obstacles.filter((o) => JUNCTION_CLASSES.has(o.cls)).map((o) => o.ownerId),
+  );
 
   const recordPath = (pts: readonly RawPoint[]): void => {
     for (let i = 0; i < pts.length - 1; i++) {
@@ -349,6 +352,7 @@ export function routeCtConnections(input: {
     parallelGap: number,
     avoidHiddenPorts: boolean,
     allowSharedEndpointStem = false,
+    skipPortHalo = false,
   ): boolean => {
     if (ax === bx && ay === by) return true;
     const minX = Math.min(ax, bx);
@@ -386,13 +390,23 @@ export function routeCtConnections(input: {
       }
     }
 
-    for (const p of allPorts) {
-      if (!avoidHiddenPorts && p.hidden) continue;
-      if (p.objId === portA.objId || p.objId === portB.objId) continue;
-      if (p.cx === portA.cx && p.cy === portA.cy) continue;
-      if (p.cx === portB.cx && p.cy === portB.cy) continue;
-      if (segmentIntersectsRect(ax, ay, bx, by, p.cx - 5632, p.cy - 5632, p.cx + 5632, p.cy + 5632)) {
-        return false;
+    if (!skipPortHalo) {
+      for (const p of allPorts) {
+        if (!avoidHiddenPorts && p.hidden) continue;
+        if (p.objId === portA.objId || p.objId === portB.objId) continue;
+        // Sibling ports on a compact 4x4mm junction sit inside each other's 5632-unit halo;
+        // do not let an endpoint junction block its own outgoing/incoming wires.
+        if (
+          (p.parentId === portA.parentId && junctionOwners.has(p.parentId)) ||
+          (p.parentId === portB.parentId && junctionOwners.has(p.parentId))
+        ) {
+          continue;
+        }
+        if (p.cx === portA.cx && p.cy === portA.cy) continue;
+        if (p.cx === portB.cx && p.cy === portB.cy) continue;
+        if (segmentIntersectsRect(ax, ay, bx, by, p.cx - 5632, p.cy - 5632, p.cx + 5632, p.cy + 5632)) {
+          return false;
+        }
       }
     }
 
@@ -490,6 +504,8 @@ export function routeCtConnections(input: {
     parallelGap: number,
     avoidHiddenPorts: boolean,
     allowSharedEndpointStem = false,
+    skipPortHalo = false,
+    maxExpansionsOverride?: number,
   ): RawPoint[] | null => {
     const sx = xIndex.get(portA.cx);
     const sy = yIndex.get(portA.cy);
@@ -524,7 +540,7 @@ export function routeCtConnections(input: {
 
     let goalState = -1;
     let expansions = 0;
-    const maxExpansions = allowSharedEndpointStem ? 4000 : 7500;
+    const maxExpansions = maxExpansionsOverride ?? (allowSharedEndpointStem ? 4000 : 7500);
     const HEUR_WEIGHT = 1.35;
 
     while (heap.size > 0 && expansions < maxExpansions) {
@@ -558,7 +574,7 @@ export function routeCtConnections(input: {
         if (nx < 0 || nx >= nX || ny < 0 || ny >= nY) continue;
         const nextX = xs[nx];
         const nextY = ys[ny];
-        if (!isSegmentValid(curX, curY, nextX, nextY, portA, portB, parallelGap, avoidHiddenPorts, allowSharedEndpointStem)) {
+        if (!isSegmentValid(curX, curY, nextX, nextY, portA, portB, parallelGap, avoidHiddenPorts, allowSharedEndpointStem, skipPortHalo)) {
           continue;
         }
         const stepDist = Math.abs(nextX - curX) + Math.abs(nextY - curY);
@@ -670,7 +686,8 @@ export function routeCtConnections(input: {
         runAStar(portA, portB, 4096, true) ??
         runAStar(portA, portB, 1536, true) ??
         runAStar(portA, portB, 512, false) ??
-        runAStar(portA, portB, 512, false, true);
+        runAStar(portA, portB, 512, false, true) ??
+        runAStar(portA, portB, 0, false, true, true, 24000);
     }
 
     if (!chosen) {

@@ -257,5 +257,11 @@ test('Trust Pyramid Gate 3: generated multi-actuator topologies pass F9 solver, 
     const svg = renderCircuitToSvg(doc);
     assert.equal(svg.diagnostics.componentOverlaps, 0, `${spec.name} has component overlaps`);
     assert.equal(svg.diagnostics.outOfBoundsCount, 0, `${spec.name} has out-of-bounds components`);
+    assert.equal(
+      svg.diagnostics.wireThroughComponent,
+      0,
+      `${spec.name} has ${svg.diagnostics.wireThroughComponent} wire-through-component collision(s): ${JSON.stringify(svg.diagnostics.details?.slice(0, 5))}`,
+    );
+    assert.equal(svg.diagnostics.visualLayoutOk, true, `${spec.name} failed SVG visualLayoutOk`);
   }
 });

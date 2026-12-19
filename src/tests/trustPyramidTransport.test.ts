@@ -322,6 +322,10 @@ test('Trust Pyramid Gate 4 & 5: live stdio 20-tool matrix, Gemini schemas, and s
       path: 'built.ct',
       initialStateOverridesJson: '{not-valid-json',
     }), 'INVALID_INITIAL_STATE_OVERRIDES');
+    assertErrorEnvelope('bad_snapshot_shape', await client.callTool('circuit_simulate', {
+      path: 'built.ct',
+      initialSnapshotJson: '{"nextTick":0}',
+    }), 'INVALID_SIM_SNAPSHOT');
     assertErrorEnvelope('out_of_range_patch', await client.callTool('circuit_apply_patch', {
       path: 'built.ct',
       operations: [{ op: 'update_component', id: 'SRC', patch: { paramsJson: '{"pressureBar":999}' } }],
@@ -387,6 +391,18 @@ test('Trust Pyramid Gate 4 & 5: live Streamable HTTP lifecycle, Gemini schemas, 
     assert.equal(badJson.status, 400);
     const badJsonBody = (await badJson.json()) as { error: { code: number } };
     assert.equal(badJsonBody.error.code, -32700);
+
+    // Primitive, null, and empty-array JSON bodies -> 400 / -32600
+    for (const badBody of ['"hello"', 'null', '[]', '[1,2]']) {
+      const primRes = await fetch(srv.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: badBody,
+      });
+      assert.equal(primRes.status, 400, `Expected 400 for body ${badBody}`);
+      const primJson = (await primRes.json()) as { error: { code: number } };
+      assert.equal(primJson.error.code, -32600, `Expected -32600 for body ${badBody}`);
+    }
 
     // Missing session on GET -> 400
     const badGet = await fetch(srv.url, { method: 'GET' });

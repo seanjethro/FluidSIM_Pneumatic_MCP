@@ -211,6 +211,24 @@ function validateDistanceRuleMarkers(
         suggestedFix: `Set endMm within [0, ${maxSpan}]${unit}.`,
       });
     }
+    if (m.beginMm !== undefined && m.endMm !== undefined && m.beginMm > m.endMm) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'PREFLIGHT_INVALID_MARKER_WINDOW',
+        message: `Patch op[${opIndex}] sets inverted distanceRule window for "${m.label}" on "${compId}" (beginMm=${m.beginMm} > endMm=${m.endMm}).`,
+        offendingIds: [compId],
+        suggestedFix: `Ensure beginMm <= endMm for marker "${m.label}".`,
+      });
+    }
+    if (m.toleranceMm !== undefined && (!Number.isFinite(m.toleranceMm) || m.toleranceMm <= 0)) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'PREFLIGHT_INVALID_MARKER_WINDOW',
+        message: `Patch op[${opIndex}] sets invalid toleranceMm=${m.toleranceMm} for marker "${m.label}" on "${compId}".`,
+        offendingIds: [compId],
+        suggestedFix: `Provide a positive finite toleranceMm for marker "${m.label}".`,
+      });
+    }
   }
 }
 

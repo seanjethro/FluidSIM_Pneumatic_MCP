@@ -413,7 +413,7 @@ export async function startHttpServer(options: StartHttpServerOptions): Promise<
     res.setHeader('X-Content-Type-Options', 'nosniff');
     next();
   });
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ strict: false, limit: '4mb' }));
   app.use(
     (
       err: unknown,
@@ -472,17 +472,29 @@ export async function startHttpServer(options: StartHttpServerOptions): Promise<
 
   app.post('/mcp', async (req, res) => {
     try {
+      const body = req.body;
+      const isPlainObj = (v: unknown): boolean => v !== null && typeof v === 'object' && !Array.isArray(v);
+      const validBody = isPlainObj(body) || (Array.isArray(body) && body.length > 0 && body.every(isPlainObj));
+      if (!validBody) {
+        res.status(400).json({
+          jsonrpc: '2.0',
+          error: { code: -32600, message: 'Invalid Request: body must be a JSON-RPC object or non-empty array of objects.' },
+          id: null,
+        });
+        return;
+      }
+
       const sessionIdHeader = req.headers['mcp-session-id'];
       const sessionId = Array.isArray(sessionIdHeader) ? sessionIdHeader[0] : sessionIdHeader;
 
       if (sessionId && sessions.has(sessionId)) {
         const entry = sessions.get(sessionId)!;
         entry.lastActivityMs = Date.now();
-        await entry.transport.handleRequest(req, res, req.body);
+        await entry.transport.handleRequest(req, res, body);
         return;
       }
 
-      if (!sessionId && isInitializeRequest(req.body)) {
+      if (!sessionId && isInitializeRequest(body)) {
         sweepExpiredSessions();
         if (sessions.size >= maxSessions) {
           res.status(503).json({
@@ -509,7 +521,7 @@ export async function startHttpServer(options: StartHttpServerOptions): Promise<
           void server.close();
         };
         await server.connect(transport);
-        await transport.handleRequest(req, res, req.body);
+        await transport.handleRequest(req, res, body);
         return;
       }
 
@@ -532,7 +544,7 @@ export async function startHttpServer(options: StartHttpServerOptions): Promise<
         void server.close();
       });
       await server.connect(transport);
-      await transport.handleRequest(req, res, req.body);
+      await transport.handleRequest(req, res, body);
     } catch (err) {
       if (!res.headersSent) {
         res.status(500).json({
@@ -548,37 +560,57 @@ export async function startHttpServer(options: StartHttpServerOptions): Promise<
   });
 
   app.get('/mcp', async (req, res) => {
-    const sessionIdHeader = req.headers['mcp-session-id'];
-    const sessionId = Array.isArray(sessionIdHeader) ? sessionIdHeader[0] : sessionIdHeader;
-    if (!sessionId || !sessions.has(sessionId)) {
-      res.status(400).json({
-        jsonrpc: '2.0',
-        error: { code: -32000, message: 'Missing or invalid mcp-session-id header for GET /mcp SSE stream.' },
-        id: null,
-      });
-      return;
+    try {
+      const sessionIdHeader = req.headers['mcp-session-id'];
+      const sessionId = Array.isArray(sessionIdHeader) ? sessionIdHeader[0] : sessionIdHeader;
+      if (!sessionId || !sessions.has(sessionId)) {
+        res.status(400).json({
+          jsonrpc: '2.0',
+          error: { code: -32000, message: 'Missing or invalid mcp-session-id header for GET /mcp SSE stream.' },
+          id: null,
+        });
+        return;
+      }
+      const entry = sessions.get(sessionId)!;
+      entry.lastActivityMs = Date.now();
+      await entry.transport.handleRequest(req, res);
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(500).json({
+          jsonrpc: '2.0',
+          error: { code: -32603, message: err instanceof Error ? err.message : String(err) },
+          id: null,
+        });
+      }
     }
-    const entry = sessions.get(sessionId)!;
-    entry.lastActivityMs = Date.now();
-    await entry.transport.handleRequest(req, res);
   });
 
   app.delete('/mcp', async (req, res) => {
-    const sessionIdHeader = req.headers['mcp-session-id'];
-    const sessionId = Array.isArray(sessionIdHeader) ? sessionIdHeader[0] : sessionIdHeader;
-    if (!sessionId || !sessions.has(sessionId)) {
-      res.status(404).json({
-        jsonrpc: '2.0',
-        error: { code: -32001, message: 'Unknown mcp-session-id for DELETE /mcp.' },
-        id: null,
-      });
-      return;
+    try {
+      const sessionIdHeader = req.headers['mcp-session-id'];
+      const sessionId = Array.isArray(sessionIdHeader) ? sessionIdHeader[0] : sessionIdHeader;
+      if (!sessionId || !sessions.has(sessionId)) {
+        res.status(404).json({
+          jsonrpc: '2.0',
+          error: { code: -32001, message: 'Unknown mcp-session-id for DELETE /mcp.' },
+          id: null,
+        });
+        return;
+      }
+      const entry = sessions.get(sessionId)!;
+      await entry.transport.handleRequest(req, res);
+      sessions.delete(sessionId);
+      await entry.transport.close();
+      await entry.server.close();
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(500).json({
+          jsonrpc: '2.0',
+          error: { code: -32603, message: err instanceof Error ? err.message : String(err) },
+          id: null,
+        });
+      }
     }
-    const entry = sessions.get(sessionId)!;
-    await entry.transport.handleRequest(req, res);
-    sessions.delete(sessionId);
-    await entry.transport.close();
-    await entry.server.close();
   });
 
   const host = options.host ?? '127.0.0.1';

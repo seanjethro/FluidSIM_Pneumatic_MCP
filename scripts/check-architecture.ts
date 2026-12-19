@@ -20,12 +20,6 @@ interface Violation {
 const ROOT = process.cwd();
 const SCAN_DIRS = ['src', 'bin'];
 
-const FORBIDDEN_IMPORTS: readonly RegExp[] = [
-  /from\s+['"](electron|puppeteer|playwright|robotjs|winax|ffi-napi|koffi|edge-js|node-gyp|better-sqlite3|sharp|canvas)['"]/,
-  /require\(\s*['"](electron|puppeteer|playwright|robotjs|winax|ffi-napi|koffi|edge-js|node-gyp)['"]\s*\)/,
-  /from\s+['"](node:)?(worker_threads|cluster|dgram)['"]/,
-];
-
 const LAYER_ORDER: Record<string, string[]> = {
   contracts: ['contracts'],
   prototypes: ['prototypes', 'contracts'],
@@ -74,9 +68,73 @@ function collectTsFiles(dirRel: string, out: string[] = []): string[] {
   return out;
 }
 
-function stripLineComments(line: string): string {
-  const trimmed = line.trim();
-  if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return '';
+const FORBIDDEN_MODULE_RX =
+  /^(?:node:)?(?:worker_threads|cluster|dgram)$|^(?:electron|puppeteer|playwright|robotjs|winax|ffi-napi|koffi|edge-js|node-gyp|better-sqlite3|sharp|canvas)$/;
+
+/**
+ * Strip single-line and block comments while preserving exact line numbers and
+ * leaving string literal contents untouched.
+ */
+function stripCommentsPreserveLines(source: string): string {
+  let out = '';
+  let i = 0;
+  const n = source.length;
+  while (i < n) {
+    const ch = source[i];
+    const next = source[i + 1];
+    // String literals
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      out += ch;
+      i++;
+      while (i < n) {
+        const sc = source[i];
+        out += sc;
+        if (sc === '\\' && i + 1 < n) {
+          out += source[i + 1];
+          i += 2;
+          continue;
+        }
+        i++;
+        if (sc === quote) break;
+      }
+      continue;
+    }
+    // Line comment
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < n && source[i] !== '\n') {
+        out += ' ';
+        i++;
+      }
+      continue;
+    }
+    // Block comment
+    if (ch === '/' && next === '*') {
+      out += '  ';
+      i += 2;
+      while (i < n) {
+        if (source[i] === '*' && source[i + 1] === '/') {
+          out += '  ';
+          i += 2;
+          break;
+        }
+        out += source[i] === '\n' ? '\n' : ' ';
+        i++;
+      }
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function lineNumberAt(text: string, offset: number): number {
+  let line = 1;
+  for (let i = 0; i < offset && i < text.length; i++) {
+    if (text[i] === '\n') line++;
+  }
   return line;
 }
 
@@ -87,77 +145,91 @@ function main(): void {
   for (const rel of files) {
     const normRel = rel.replace(/\\/g, '/');
     const content = fs.readFileSync(path.join(ROOT, rel), 'utf8');
-    const lines = content.split(/\r?\n/);
+    const stripped = stripCommentsPreserveLines(content);
+    const lines = stripped.split(/\r?\n/);
     const srcLayer = getLayer(normRel);
 
-    lines.forEach((rawLine, idx) => {
+    // Line-level stdio purity checks (dot and bracket notation)
+    lines.forEach((line, idx) => {
       const lineNo = idx + 1;
-      const line = stripLineComments(rawLine);
-      if (!line) return;
-
-      // Rule 1: Stdio Purity — forbid console.log/info/debug/warn
-      if (/\bconsole\.(log|info|debug|warn)\s*\(/.test(line)) {
+      if (
+        /\bconsole\s*\.\s*(log|info|debug|warn)\s*\(/.test(line) ||
+        /\bconsole\s*\[\s*['"](log|info|debug|warn)['"]\s*\]\s*\(/.test(line)
+      ) {
         violations.push({
           rule: 'STDIO_NO_CONSOLE_LOG',
           file: normRel,
           line: lineNo,
-          detail: `Forbidden console output on stdout/unstructured stream: ${rawLine.trim()}`,
+          detail: `Forbidden console output on stdout/unstructured stream: ${line.trim()}`,
         });
       }
 
-      // Rule 2: No process.stdout.write inside src/ (CLI bin/ handles explicit --json output)
-      if (normRel.startsWith('src/') && /\bprocess\.stdout\.write\s*\(/.test(line)) {
+      if (
+        normRel.startsWith('src/') &&
+        (/\bprocess\s*\.\s*stdout\s*\.\s*write\s*\(/.test(line) ||
+          /\bprocess\s*\.\s*stdout\s*\[\s*['"]write['"]\s*\]/.test(line))
+      ) {
         violations.push({
           rule: 'STDIO_NO_SRC_STDOUT',
           file: normRel,
           line: lineNo,
-          detail: `src/ modules must write diagnostics only to process.stderr: ${rawLine.trim()}`,
+          detail: `src/ modules must write diagnostics only to process.stderr: ${line.trim()}`,
+        });
+      }
+    });
+
+    // Full-file import scanner (catches multi-line static imports/re-exports, dynamic import(), and require())
+    const importSpecs: Array<{ spec: string; offset: number; snippet: string }> = [];
+    const staticImportRx = /\b(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/g;
+    let m: RegExpExecArray | null;
+    while ((m = staticImportRx.exec(stripped)) !== null) {
+      importSpecs.push({ spec: m[1], offset: m.index, snippet: m[0].replace(/\s+/g, ' ').trim() });
+    }
+    const dynamicImportRx = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+    while ((m = dynamicImportRx.exec(stripped)) !== null) {
+      importSpecs.push({ spec: m[1], offset: m.index, snippet: m[0].trim() });
+    }
+    const requireRx = /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+    while ((m = requireRx.exec(stripped)) !== null) {
+      importSpecs.push({ spec: m[1], offset: m.index, snippet: m[0].trim() });
+    }
+
+    for (const imp of importSpecs) {
+      const lineNo = lineNumberAt(stripped, imp.offset);
+      if (FORBIDDEN_MODULE_RX.test(imp.spec)) {
+        violations.push({
+          rule: 'HEADLESS_FORBIDDEN_IMPORT',
+          file: normRel,
+          line: lineNo,
+          detail: `Forbidden non-headless/native import: ${imp.snippet}`,
         });
       }
 
-      // Rule 3: No GUI/COM/Windows-native/heavy binary imports
-      for (const rx of FORBIDDEN_IMPORTS) {
-        if (rx.test(line)) {
-          violations.push({
-            rule: 'HEADLESS_FORBIDDEN_IMPORT',
-            file: normRel,
-            line: lineNo,
-            detail: `Forbidden non-headless/native import: ${rawLine.trim()}`,
-          });
-        }
-      }
-
-      // Rule 4: Layer Dependency Boundaries
-      if (srcLayer && LAYER_ORDER[srcLayer]) {
-        const importMatch = /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/.exec(line);
-        if (importMatch) {
-          const targetSpec = importMatch[1];
-          const targetLayer = getImportedLayer(normRel, targetSpec);
-          if (
-            targetLayer &&
-            !LAYER_ORDER[srcLayer].includes(targetLayer) &&
-            !ALLOWED_CROSS_EDGES.has(`${normRel}->${targetSpec}`)
-          ) {
-            violations.push({
-              rule: 'LAYER_BOUNDARY_VIOLATION',
-              file: normRel,
-              line: lineNo,
-              detail: `Layer "${srcLayer}" must not import from "${targetLayer}" (${targetSpec}).`,
-            });
-          }
-        }
-      }
-
-      // Rule 5: Ban child_process GUI launchers inside src/
-      if (normRel.startsWith('src/') && /from\s+['"](?:node:)?child_process['"]/.test(line)) {
+      if (normRel.startsWith('src/') && /^(?:node:)?child_process$/.test(imp.spec)) {
         violations.push({
           rule: 'HEADLESS_NO_SRC_CHILD_PROCESS',
           file: normRel,
           line: lineNo,
-          detail: `src/ modules must remain pure Node logic without spawning subprocesses: ${rawLine.trim()}`,
+          detail: `src/ modules must remain pure Node logic without spawning subprocesses: ${imp.snippet}`,
         });
       }
-    });
+
+      if (srcLayer && LAYER_ORDER[srcLayer]) {
+        const targetLayer = getImportedLayer(normRel, imp.spec);
+        if (
+          targetLayer &&
+          !LAYER_ORDER[srcLayer].includes(targetLayer) &&
+          !ALLOWED_CROSS_EDGES.has(`${normRel}->${imp.spec}`)
+        ) {
+          violations.push({
+            rule: 'LAYER_BOUNDARY_VIOLATION',
+            file: normRel,
+            line: lineNo,
+            detail: `Layer "${srcLayer}" must not import from "${targetLayer}" (${imp.spec}).`,
+          });
+        }
+      }
+    }
   }
 
   if (violations.length > 0) {

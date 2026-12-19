@@ -224,3 +224,119 @@ test('FluidSIM parity: enriched State Diagram samples & summary + sequenceVerifi
     `Expected failure summary to slice true observed tokens at cursor 2, got: ${parMismatch.failureSummary}`,
   );
 });
+
+test('Adversarial regression: closed throttle blocks static pressure, flow_control_one_way honors free-flow direction', () => {
+  const closedDoc: CircuitDocument = {
+    schemaVersion: '1.0',
+    metadata: { title: 'Closed Throttle', fluidsimVersion: '4.5', format: 'fsim-ir-json', sheetWidthMm: 297, sheetHeightMm: 210 },
+    components: [
+      { id: 'SRC', type: 'air_source', params: { pressureBar: 6 } },
+      { id: 'TH', type: 'throttle_valve', params: { openingPct: 0 } },
+      { id: 'G_TH', type: 'pressure_gauge', label: 'P_TH', params: {} },
+      { id: 'FC_FWD', type: 'flow_control_one_way', params: { openingPct: 0, freeFlowDirection: '1_to_2' } },
+      { id: 'G_FWD', type: 'pressure_gauge', label: 'P_FWD', params: {} },
+      { id: 'FC_REV', type: 'flow_control_one_way', params: { openingPct: 0, freeFlowDirection: '2_to_1' } },
+      { id: 'G_REV', type: 'pressure_gauge', label: 'P_REV', params: {} },
+    ],
+    connections: [
+      { id: 'E1', from: { componentId: 'SRC', port: '1' }, to: { componentId: 'TH', port: '1' }, domain: 'pneumatic' },
+      { id: 'E2', from: { componentId: 'TH', port: '2' }, to: { componentId: 'G_TH', port: '1' }, domain: 'pneumatic' },
+      { id: 'E3', from: { componentId: 'SRC', port: '1' }, to: { componentId: 'FC_FWD', port: '1' }, domain: 'pneumatic' },
+      { id: 'E4', from: { componentId: 'FC_FWD', port: '2' }, to: { componentId: 'G_FWD', port: '1' }, domain: 'pneumatic' },
+      { id: 'E5', from: { componentId: 'SRC', port: '1' }, to: { componentId: 'FC_REV', port: '1' }, domain: 'pneumatic' },
+      { id: 'E6', from: { componentId: 'FC_REV', port: '2' }, to: { componentId: 'G_REV', port: '1' }, domain: 'pneumatic' },
+    ],
+  };
+  const sim = simulateCircuit(closedDoc, { durationMs: 50, stepMs: 10 });
+  assert.equal(sim.finalState.gauges?.G_TH.pressureBar, 0, 'Closed throttle_valve must block static pressure');
+  assert.equal(sim.finalState.gauges?.G_FWD.pressureBar, 6, 'One-way flow control free direction (1->2) must pass pressure even at openingPct=0');
+  assert.equal(sim.finalState.gauges?.G_REV.pressureBar, 0, 'One-way flow control throttled direction (1->2 when free is 2->1) must block at openingPct=0');
+});
+
+test('Adversarial regression: gravity/friction stall emits diagnostic, swivel_drive models torque, right detent toggles', () => {
+  // 1. Gravity + static friction stall with externalLoadN=0 MUST emit ACTUATOR_STALLED_OVERLOAD
+  const frictionDoc = baseDoubleActingDoc({ externalLoadN: 0, movingMassKg: 50, mountingAngleDeg: 90, staticFriction: 2.0 });
+  const frictionSim = simulateCircuit(frictionDoc, {
+    durationMs: 400,
+    stepMs: 10,
+    inputs: [{ label: 'S1', action: 'hold', atMs: 20 }],
+  });
+  assert.ok(
+    frictionSim.diagnostics.some((d) => d.code === 'ACTUATOR_STALLED_OVERLOAD'),
+    'Expected ACTUATOR_STALLED_OVERLOAD when stalled by gravity + staticFriction',
+  );
+
+  // 2. swivel_drive respects torqueNm & externalLoadNm
+  const makeSwivelDoc = (externalLoadNm: number): CircuitDocument => ({
+    schemaVersion: '1.0',
+    metadata: { title: 'Swivel Torque', fluidsimVersion: '4.5', format: 'fsim-ir-json', sheetWidthMm: 297, sheetHeightMm: 210 },
+    components: [
+      { id: 'SRC', type: 'air_source', params: { pressureBar: 6 } },
+      { id: 'V1', type: 'valve_5_2', label: 'V1', params: {}, leftActuation: { type: 'spring' }, rightActuation: { type: 'detent', label: 'D2' } },
+      { id: 'EX3', type: 'exhaust_silencer', params: {} },
+      { id: 'EX5', type: 'exhaust_silencer', params: {} },
+      { id: 'SW1', type: 'swivel_drive', label: 'R', params: { maxAngleDeg: 180, torqueNm: 4, externalLoadNm } },
+    ],
+    connections: [
+      { id: 'E1', from: { componentId: 'SRC', port: '1' }, to: { componentId: 'V1', port: '1' }, domain: 'pneumatic' },
+      { id: 'E2', from: { componentId: 'V1', port: '2' }, to: { componentId: 'SW1', port: 'A' }, domain: 'pneumatic' },
+      { id: 'E3', from: { componentId: 'V1', port: '4' }, to: { componentId: 'SW1', port: 'B' }, domain: 'pneumatic' },
+      { id: 'E4', from: { componentId: 'V1', port: '3' }, to: { componentId: 'EX3', port: '1' }, domain: 'pneumatic' },
+      { id: 'E5', from: { componentId: 'V1', port: '5' }, to: { componentId: 'EX5', port: '1' }, domain: 'pneumatic' },
+    ],
+  });
+  // Right-side detent D2 toggled via input should latch valve V1 to 'right' and rotate SW1
+  const swOk = simulateCircuit(makeSwivelDoc(1), {
+    durationMs: 1200,
+    stepMs: 10,
+    inputs: [{ label: 'D2', action: 'press', atMs: 50, durationMs: 50 }],
+  });
+  assert.equal(swOk.finalState.valves.V1.state, 'right', 'Right-side detent toggle must latch valve to right');
+  assert.ok(swOk.finalState.cylinders.SW1.positionMm >= 179, 'Swivel drive should rotate to 180 deg under 1 Nm load');
+
+  const swStalled = simulateCircuit(makeSwivelDoc(10), {
+    durationMs: 400,
+    stepMs: 10,
+    inputs: [{ label: 'D2', action: 'press', atMs: 20, durationMs: 50 }],
+  });
+  assert.equal(swStalled.finalState.cylinders.SW1.positionMm, 0, 'Swivel drive must stall when externalLoadNm > torqueNm');
+  assert.ok(
+    swStalled.diagnostics.some((d) => d.code === 'ACTUATOR_STALLED_OVERLOAD'),
+    'Expected ACTUATOR_STALLED_OVERLOAD on overloaded swivel_drive',
+  );
+});
+
+test('Adversarial regression: malformed snapshot/overrides throw EngineeringError, totalTicks exact, inverted marker window rejected', async () => {
+  const { EngineeringError } = await import('../contracts/errors');
+  const { runWritePreflight } = await import('../authoring/writePreflight');
+  const doc = baseDoubleActingDoc();
+
+  assert.throws(
+    () => simulateCircuit(doc, { initialSnapshot: { nextTick: 0 } as never }),
+    (err: unknown) => err instanceof EngineeringError && err.code === 'INVALID_SIM_SNAPSHOT',
+  );
+  assert.throws(
+    () => simulateCircuit(doc, { initialStateOverrides: { cylinderPositionsMm: { A: -5 } } }),
+    (err: unknown) => err instanceof EngineeringError && err.code === 'INVALID_INITIAL_STATE_OVERRIDES',
+  );
+
+  // Exact totalTicks on fresh (0..10 = 11 ticks) vs resumed (11..20 = 10 ticks)
+  const fresh = simulateCircuit(doc, { durationMs: 100, stepMs: 10, includeSnapshot: true });
+  assert.equal(fresh.totalTicks, 11);
+  const resumed = simulateCircuit(doc, { durationMs: 100, stepMs: 10, initialSnapshot: fresh.snapshot });
+  assert.equal(resumed.totalTicks, 10);
+
+  // Inverted distance-rule window beginMm > endMm rejected by validator & preflight
+  const badDoc = baseDoubleActingDoc();
+  badDoc.components.find((c) => c.id === 'C1')!.distanceRule = [{ label: 'a_bad', positionMm: 50, beginMm: 80, endMm: 20 }];
+  const val = validateCircuitStatic(badDoc);
+  assert.equal(val.valid, false);
+  assert.ok(val.findings.some((f) => f.code === 'INVALID_DISTANCE_RULE_WINDOW'));
+  assert.throws(
+    () =>
+      runWritePreflight(baseDoubleActingDoc(), [
+        { op: 'set_distance_rule', componentId: 'C1', markers: [{ label: 'a_bad', positionMm: 50, beginMm: 80, endMm: 20 }] },
+      ]),
+    (err: unknown) => err instanceof EngineeringError && err.code === 'PREFLIGHT_INVALID_MARKER_WINDOW',
+  );
+});

@@ -529,16 +529,21 @@ export function stepPneumaticSolver(input: PneumaticTickInput): PneumaticTickOut
           c.type === 'nozzle' ||
           c.type === 'orifice'
         ) {
-          const p1 = readPos(c.id, '1');
-          const p2 = readPos(c.id, '2');
-          if (p1 > p2) drivePos(c.id, '2', p1);
-          else if (p2 > p1) drivePos(c.id, '1', p2);
-          const v1 = readVac(c.id, '1');
-          const v2 = readVac(c.id, '2');
-          if (v1 < v2) driveVac(c.id, '2', v1);
-          else if (v2 < v1) driveVac(c.id, '1', v2);
-          if (isNetExhaust(c.id, '1')) markExhaust(c.id, '2');
-          if (isNetExhaust(c.id, '2')) markExhaust(c.id, '1');
+          const isVariableRestriction =
+            c.type === 'throttle_valve' || c.type === 'nozzle' || c.type === 'orifice';
+          const openingPct = typeof c.params.openingPct === 'number' ? c.params.openingPct : 50;
+          if (!isVariableRestriction || openingPct > 0) {
+            const p1 = readPos(c.id, '1');
+            const p2 = readPos(c.id, '2');
+            if (p1 > p2) drivePos(c.id, '2', p1);
+            else if (p2 > p1) drivePos(c.id, '1', p2);
+            const v1 = readVac(c.id, '1');
+            const v2 = readVac(c.id, '2');
+            if (v1 < v2) driveVac(c.id, '2', v1);
+            else if (v2 < v1) driveVac(c.id, '1', v2);
+            if (isNetExhaust(c.id, '1')) markExhaust(c.id, '2');
+            if (isNetExhaust(c.id, '2')) markExhaust(c.id, '1');
+          }
         } else if (c.type === 'pressure_relief_valve') {
           const relief = typeof c.params.reliefPressureBar === 'number' ? c.params.reliefPressureBar : 6.0;
           const p1 = readPos(c.id, '1');
@@ -579,16 +584,20 @@ export function stepPneumaticSolver(input: PneumaticTickInput): PneumaticTickOut
           if (isNetExhaust(c.id, '2')) markExhaust(c.id, '1');
           if (pilotOpen && isNetExhaust(c.id, '1')) markExhaust(c.id, '2');
         } else if (c.type === 'flow_control_one_way') {
+          const openingPct = typeof c.params.openingPct === 'number' ? c.params.openingPct : 50;
+          const freeDir = c.params.freeFlowDirection === '2_to_1' ? '2_to_1' : '1_to_2';
+          const allow1To2 = freeDir === '1_to_2' || openingPct > 0;
+          const allow2To1 = freeDir === '2_to_1' || openingPct > 0;
           const p1 = readPos(c.id, '1');
           const p2 = readPos(c.id, '2');
-          if (p1 > p2) drivePos(c.id, '2', p1);
-          else if (p2 > p1) drivePos(c.id, '1', p2);
+          if (allow1To2 && p1 > p2) drivePos(c.id, '2', p1);
+          if (allow2To1 && p2 > p1) drivePos(c.id, '1', p2);
           const v1 = readVac(c.id, '1');
           const v2 = readVac(c.id, '2');
-          if (v1 < v2) driveVac(c.id, '2', v1);
-          else if (v2 < v1) driveVac(c.id, '1', v2);
-          if (isNetExhaust(c.id, '1')) markExhaust(c.id, '2');
-          if (isNetExhaust(c.id, '2')) markExhaust(c.id, '1');
+          if (allow2To1 && v1 < v2) driveVac(c.id, '2', v1);
+          if (allow1To2 && v2 < v1) driveVac(c.id, '1', v2);
+          if (allow2To1 && isNetExhaust(c.id, '1')) markExhaust(c.id, '2');
+          if (allow1To2 && isNetExhaust(c.id, '2')) markExhaust(c.id, '1');
         } else if (c.type === 'quick_exhaust_valve') {
           const p1 = readPos(c.id, '1');
           if (p1 >= 0.5) drivePos(c.id, '2', p1);
@@ -846,6 +855,8 @@ export function stepPneumaticSolver(input: PneumaticTickInput): PneumaticTickOut
     const boreMm = typeof c.params.pistonDiameterMm === 'number' ? c.params.pistonDiameterMm : 25;
     const rodMm = typeof c.params.rodDiameterMm === 'number' ? c.params.rodDiameterMm : 10;
     const extLoadN = typeof c.params.externalLoadN === 'number' ? c.params.externalLoadN : 0;
+    const ratedTorqueNm = typeof c.params.torqueNm === 'number' ? Math.max(0.1, c.params.torqueNm) : 5.0;
+    const externalLoadNm = typeof c.params.externalLoadNm === 'number' ? c.params.externalLoadNm : 0;
     const movingMassKg = typeof c.params.movingMassKg === 'number' ? Math.max(0, c.params.movingMassKg) : 0;
     const mountingAngleDeg = typeof c.params.mountingAngleDeg === 'number' ? c.params.mountingAngleDeg : 0;
     const staticFriction = typeof c.params.staticFriction === 'number' ? Math.max(0, Math.min(2, c.params.staticFriction)) : 0;
@@ -878,6 +889,7 @@ export function stepPneumaticSolver(input: PneumaticTickInput): PneumaticTickOut
     let netForceN = 0;
     let speedFactor = 1.0;
     let exhaustBlocked = false;
+    const stallThreshold = isSwivel ? 0.05 : 5;
 
     if (c.type === 'cylinder_single_acting') {
       const springN = typeof c.params.springForceN === 'number' ? c.params.springForceN : 25;
@@ -893,6 +905,29 @@ export function stepPneumaticSolver(input: PneumaticTickInput): PneumaticTickOut
       } else if (netForceN < -5) {
         if (!exhaustA && pA < 0.1) exhaustBlocked = true;
         speedFactor = computeChamberFlowFactor(c.id, 'A', 'exhaust');
+      }
+    } else if (isSwivel) {
+      // Model rotary vane/rack torque scaled to nominal 6 bar rated torqueNm vs externalLoadNm
+      const exhaustB = netExhaustConnected.get(find(pKey(c.id, 'B'))) === true;
+      const driveTorqueNm = ((pA - pB) / 6.0) * ratedTorqueNm;
+      const rawTorqueNm = driveTorqueNm - externalLoadNm - gravityLoadN * 0.02;
+      const frictionTorqueNm = frictionCoeff > 0 ? frictionCoeff * ratedTorqueNm * 0.15 : 0;
+      netForceN =
+        frictionTorqueNm > 0
+          ? Math.abs(rawTorqueNm) <= frictionTorqueNm
+            ? 0
+            : rawTorqueNm - Math.sign(rawTorqueNm) * frictionTorqueNm
+          : rawTorqueNm;
+      if (netForceN > stallThreshold) {
+        if (pB < 0.1 && !exhaustB) exhaustBlocked = true;
+        const fFill = computeChamberFlowFactor(c.id, 'A', 'fill');
+        const fExh = computeChamberFlowFactor(c.id, 'B', 'exhaust');
+        speedFactor = Math.min(fFill, fExh);
+      } else if (netForceN < -stallThreshold) {
+        if (pA < 0.1 && !exhaustA) exhaustBlocked = true;
+        const fFill = computeChamberFlowFactor(c.id, 'B', 'fill');
+        const fExh = computeChamberFlowFactor(c.id, 'A', 'exhaust');
+        speedFactor = Math.min(fFill, fExh);
       }
     } else {
       const exhaustB = netExhaustConnected.get(find(pKey(c.id, 'B'))) === true;
@@ -921,7 +956,7 @@ export function stepPneumaticSolver(input: PneumaticTickInput): PneumaticTickOut
       }
     }
 
-    let refForceN = Math.max(50, 6.0 * 0.1 * areaCapMm2);
+    let refForceN = isSwivel ? Math.max(0.1, ratedTorqueNm) : Math.max(50, 6.0 * 0.1 * areaCapMm2);
     let speedScale = 1.0;
     if (c.type === 'cylinder_single_acting' && netForceN < 0) {
       const springN = typeof c.params.springForceN === 'number' ? c.params.springForceN : 25;
@@ -930,8 +965,8 @@ export function stepPneumaticSolver(input: PneumaticTickInput): PneumaticTickOut
     }
 
     let velocity = 0;
-    const wantsExtend = netForceN > 5 && cs.positionMm < cs.strokeMm - 0.1;
-    const wantsRetract = netForceN < -5 && cs.positionMm > 0.1;
+    const wantsExtend = netForceN > stallThreshold && cs.positionMm < cs.strokeMm - 0.1;
+    const wantsRetract = netForceN < -stallThreshold && cs.positionMm > 0.1;
     const blockedWhileMoving = exhaustBlocked && (wantsExtend || wantsRetract);
 
     if (blockedWhileMoving && !cs.exhaustBlockedReported) {
@@ -952,29 +987,39 @@ export function stepPneumaticSolver(input: PneumaticTickInput): PneumaticTickOut
     }
 
     const pBCheck = c.type === 'cylinder_single_acting' ? 0 : Math.max(0, getPortP(c.id, 'B'));
-    const tryingExtend = pA >= 1.5 && pBCheck < 0.5 && cs.positionMm < cs.strokeMm - 0.1;
-    const tryingRetract = pBCheck >= 1.5 && pA < 0.5 && cs.positionMm > 0.1;
+    const tryingExtend = pARaw >= 1.5 && pBCheck < 0.5 && cs.positionMm < cs.strokeMm - 0.1;
+    const tryingRetract = pBCheck >= 1.5 && pARaw < 0.5 && cs.positionMm > 0.1;
+    const hasResistanceFactor = isSwivel
+      ? externalLoadNm > 0 || gravityLoadN !== 0 || frictionCoeff > 0 || leakFrac > 0
+      : extLoadN > 0 || gravityLoadN !== 0 || frictionForceN > 0 || leakFrac > 0;
     const stalledByLoad =
-      extLoadN > 0 &&
-      ((tryingExtend && netForceN <= 5) || (tryingRetract && netForceN >= -5));
+      hasResistanceFactor &&
+      ((tryingExtend && netForceN <= stallThreshold) || (tryingRetract && netForceN >= -stallThreshold));
     if (stalledByLoad && !cs.overloadStallReported) {
       cs.overloadStallReported = true;
+      const causes: string[] = [];
+      if (isSwivel && externalLoadNm > 0) causes.push(`externalLoadNm=${externalLoadNm}Nm`);
+      if (!isSwivel && extLoadN > 0) causes.push(`externalLoadN=${extLoadN}N`);
+      if (gravityLoadN !== 0) causes.push(`gravityLoadN=${gravityLoadN.toFixed(1)}N`);
+      if (frictionForceN > 0 || (isSwivel && frictionCoeff > 0)) causes.push(`friction=${frictionCoeff.toFixed(2)}`);
+      if (leakFrac > 0) causes.push(`internalLeakage=${internalLeakage}L/min/MPa`);
       diagnostics.push({
         severity: 'error',
         category: 'PneumaticRuleViolation',
         code: 'ACTUATOR_STALLED_OVERLOAD',
         tick,
         timeMs,
-        message: `Actuator ${c.id} (${cs.label}) stalled under externalLoadN=${extLoadN}N at t=${timeMs}ms (insufficient pneumatic force).`,
+        message: `Actuator ${c.id} (${cs.label}) stalled under ${causes.join(', ')} at t=${timeMs}ms (insufficient pneumatic ${isSwivel ? 'torque' : 'force'}).`,
         offendingIds: [c.id],
-        suggestedFix:
-          'Increase cylinder pistonDiameterMm, raise air_source pressureBar, or reduce externalLoadN.',
+        suggestedFix: isSwivel
+          ? 'Increase swivel_drive torqueNm, raise air_source pressureBar, or reduce externalLoadNm / friction / leakage.'
+          : 'Increase cylinder pistonDiameterMm, raise air_source pressureBar, or reduce externalLoadN / movingMassKg / friction / leakage.',
       });
     } else if (!stalledByLoad) {
       cs.overloadStallReported = false;
     }
 
-    if (!exhaustBlocked && Math.abs(netForceN) > 5 && speedFactor > 0) {
+    if (!exhaustBlocked && Math.abs(netForceN) > stallThreshold && speedFactor > 0) {
       const forceRatio = Math.min(1.5, Math.abs(netForceN) / refForceN);
       const maxSpeed = isSwivel ? NOMINAL_MAX_SWIVEL_DEG_S : NOMINAL_MAX_SPEED_MM_S;
       let targetVelocity = Math.sign(netForceN) * maxSpeed * speedScale * forceRatio * speedFactor;

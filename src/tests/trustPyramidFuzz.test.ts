@@ -176,6 +176,53 @@ test('Trust Pyramid Gate 2: corrupted/truncated .ct payloads fail cleanly with E
 
   // Truncated container -> must reject cleanly
   assert.throws(() => decodeCtContainer(validContainer.subarray(0, 12), 'short.ct'), EngineeringError);
+
+  // verifyCtPayloadLinearBounds MUST reject truncated tokens (not silently return ok:true)
+  const truncLitHdr = Buffer.from('010000000e00000810000b009a003000', 'hex');
+  const truncLit = Buffer.concat([truncLitHdr, Buffer.from([0x85, 0x41])]);
+  for (let i = 0; i < truncLit.length; i++) truncLit[i] ^= 0x9a;
+  assert.throws(
+    () => verifyCtPayloadLinearBounds(truncLit, 'trunc-lit.ct'),
+    (err: unknown) => err instanceof EngineeringError && err.code === 'CT_STREAM_TRUNCATED_LITERAL',
+  );
+  const truncRle = Buffer.concat([truncLitHdr, Buffer.from([0x00, 0x10])]);
+  for (let i = 0; i < truncRle.length; i++) truncRle[i] ^= 0x9a;
+  assert.throws(
+    () => verifyCtPayloadLinearBounds(truncRle, 'trunc-rle.ct'),
+    (err: unknown) => err instanceof EngineeringError && err.code === 'CT_STREAM_TRUNCATED_RLE',
+  );
+
+  // Crafted RLE zip bomb (15 KB -> >10 MB) MUST be rejected cleanly before OOM
+  const bombTokens = Buffer.alloc(5000 * 3);
+  for (let i = 0; i < 5000; i++) {
+    bombTokens[i * 3] = 0x07;
+    bombTokens[i * 3 + 1] = 0xff;
+    bombTokens[i * 3 + 2] = 0x41;
+  }
+  const zipBomb = Buffer.concat([truncLitHdr, bombTokens]);
+  for (let i = 0; i < zipBomb.length; i++) zipBomb[i] ^= 0x9a;
+  assert.throws(
+    () => decompressCtPayload(zipBomb, 'bomb.ct'),
+    (err: unknown) => err instanceof EngineeringError && err.code === 'CT_DECOMPRESSED_SIZE_LIMIT',
+  );
+  assert.throws(
+    () => verifyCtPayloadLinearBounds(zipBomb, 'bomb.ct'),
+    (err: unknown) => err instanceof EngineeringError && err.code === 'CT_DECOMPRESSED_SIZE_LIMIT',
+  );
+
+  // Crafted small-window (W=64) header with oversized long-LZ len=200 MUST throw CT_RING_OVERFLOW
+  const smallWinHdr = Buffer.from('01000000000040001000080000000000', 'hex');
+  // With shift = indexBits - 8 = 0: rleMax=1, longMax=2 -> byte 0x01 is long-LZ
+  const ringOverflow = Buffer.concat([smallWinHdr, Buffer.from([0x01, 0x00, 200])]);
+  for (let i = 0; i < ringOverflow.length; i++) ringOverflow[i] ^= 0x9a;
+  assert.throws(
+    () => decompressCtPayload(ringOverflow, 'ring-overflow.ct'),
+    (err: unknown) => err instanceof EngineeringError && err.code === 'CT_RING_OVERFLOW',
+  );
+  assert.throws(
+    () => verifyCtPayloadLinearBounds(ringOverflow, 'ring-overflow.ct'),
+    (err: unknown) => err instanceof EngineeringError && err.code === 'CT_RING_OVERFLOW',
+  );
 });
 
 test('Trust Pyramid Gate 2: golden .ct fixtures pass linear bounds, BEGINSYM opcode arity, and preserve previews on patch', () => {

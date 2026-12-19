@@ -1,8 +1,10 @@
 import type { CircuitDocument } from '../contracts/circuit';
+import { EngineeringError } from '../contracts/errors';
 import type {
   SimDiagnostic,
   SimEventRecord,
   SimFinalState,
+  SimInitialStateOverrides,
   SimInputEvent,
   SimOptions,
   SimResult,
@@ -23,6 +25,132 @@ import {
   type PneumaticState,
 } from './pneumaticSolver';
 import { normalizeCircuitTopology } from '../authoring/topologyNormalizer';
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return val !== null && typeof val === 'object' && !Array.isArray(val);
+}
+
+function validateSimSnapshot(raw: unknown): SimSnapshot {
+  if (!isPlainRecord(raw)) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'INVALID_SIM_SNAPSHOT',
+      message: 'initialSnapshot must be a JSON object produced by a prior circuit_simulate run.',
+      offendingIds: [],
+      suggestedFix: 'Pass the exact snapshot object returned when includeSnapshot=true.',
+    });
+  }
+  const hasArrays =
+    Array.isArray(raw.heldInputs) &&
+    Array.isArray(raw.processedInputIndices) &&
+    Array.isArray(raw.observedSequence);
+  const p = raw.pneumatic;
+  const e = raw.electrical;
+  const validPneu =
+    isPlainRecord(p) &&
+    isPlainRecord(p.cylinders) &&
+    isPlainRecord(p.valves) &&
+    isPlainRecord(p.vacuum) &&
+    isPlainRecord(p.pressureSwitches) &&
+    isPlainRecord(p.gauges) &&
+    isPlainRecord(p.portPressures) &&
+    isPlainRecord(p.timeDelayElapsedMs) &&
+    Array.isArray(p.activeSensorLabels) &&
+    isPlainRecord(p.sensorDirectionByLabel);
+  const validElec =
+    isPlainRecord(e) &&
+    isPlainRecord(e.relayCoilById) &&
+    isPlainRecord(e.solenoidsById) &&
+    isPlainRecord(e.solenoidsByLabel) &&
+    isPlainRecord(e.coilOutputsByLabel) &&
+    isPlainRecord(e.lampsById) &&
+    isPlainRecord(e.detentLatched) &&
+    isPlainRecord(e.timerElapsedMs) &&
+    isPlainRecord(e.offDelayRemainingMs) &&
+    isPlainRecord(e.counterCounts);
+  if (
+    typeof raw.nextTick !== 'number' ||
+    !Number.isInteger(raw.nextTick) ||
+    raw.nextTick < 0 ||
+    typeof raw.elapsedMs !== 'number' ||
+    !Number.isFinite(raw.elapsedMs) ||
+    raw.elapsedMs < 0 ||
+    !hasArrays ||
+    !validPneu ||
+    !validElec
+  ) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'INVALID_SIM_SNAPSHOT',
+      message: 'initialSnapshot is missing required fields or has invalid types.',
+      offendingIds: [],
+      suggestedFix: 'Re-generate the snapshot with circuit_simulate (includeSnapshot=true) and pass it unmodified.',
+    });
+  }
+  return raw as unknown as SimSnapshot;
+}
+
+function validateInitialStateOverrides(raw: unknown): SimInitialStateOverrides {
+  if (!isPlainRecord(raw)) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'INVALID_INITIAL_STATE_OVERRIDES',
+      message: 'initialStateOverrides must be a plain object.',
+      offendingIds: [],
+      suggestedFix: 'Pass an object with optional cylinderPositionsMm, detentStates, timerElapsedMs, or counterCounts maps.',
+    });
+  }
+  const checkNumericMap = (key: string, allowNegative: boolean): void => {
+    const mapVal = raw[key];
+    if (mapVal === undefined) return;
+    if (!isPlainRecord(mapVal)) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'INVALID_INITIAL_STATE_OVERRIDES',
+        message: `initialStateOverrides.${key} must be a record of component/label -> finite number.`,
+        offendingIds: [],
+        suggestedFix: `Provide an object mapping IDs/labels to finite numbers for ${key}.`,
+      });
+    }
+    for (const [k, v] of Object.entries(mapVal)) {
+      if (typeof v !== 'number' || !Number.isFinite(v) || (!allowNegative && v < 0)) {
+        throw new EngineeringError({
+          category: 'InvalidTopology',
+          code: 'INVALID_INITIAL_STATE_OVERRIDES',
+          message: `initialStateOverrides.${key}["${k}"] must be a finite ${allowNegative ? 'number' : 'non-negative number'}.`,
+          offendingIds: [k],
+          suggestedFix: `Set initialStateOverrides.${key}["${k}"] to a valid finite ${allowNegative ? 'number' : 'value >= 0'}.`,
+        });
+      }
+    }
+  };
+  checkNumericMap('cylinderPositionsMm', false);
+  checkNumericMap('timerElapsedMs', false);
+  checkNumericMap('counterCounts', false);
+  if (raw.detentStates !== undefined) {
+    if (!isPlainRecord(raw.detentStates)) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'INVALID_INITIAL_STATE_OVERRIDES',
+        message: 'initialStateOverrides.detentStates must be a record of component/label -> boolean.',
+        offendingIds: [],
+        suggestedFix: 'Provide boolean values for each detentStates entry.',
+      });
+    }
+    for (const [k, v] of Object.entries(raw.detentStates)) {
+      if (typeof v !== 'boolean') {
+        throw new EngineeringError({
+          category: 'InvalidTopology',
+          code: 'INVALID_INITIAL_STATE_OVERRIDES',
+          message: `initialStateOverrides.detentStates["${k}"] must be a boolean.`,
+          offendingIds: [k],
+          suggestedFix: `Set initialStateOverrides.detentStates["${k}"] to true or false.`,
+        });
+      }
+    }
+  }
+  return raw as SimInitialStateOverrides;
+}
 
 function isMarkerActiveAt(
   m: { positionMm: number; toleranceMm?: number; beginMm?: number; endMm?: number },
@@ -91,9 +219,9 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
   const processedInputIdx = new Set<number>();
   const observedSequence: string[] = [];
 
-  if (options.initialSnapshot) {
-    const snap = options.initialSnapshot;
-    startTick = Math.max(0, snap.nextTick);
+  if (options.initialSnapshot !== undefined) {
+    const snap = validateSimSnapshot(options.initialSnapshot);
+    startTick = snap.nextTick;
     const ticksToRun = Math.max(1, Math.floor(durationMs / stepMs));
     endTick = startTick + ticksToRun - 1;
     for (const h of snap.heldInputs) heldInputs.add(h);
@@ -116,7 +244,10 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
     pneuState = createInitialPneumaticState(doc);
 
     // Apply non-destructive FluidSIM 4.5 initial-state overrides
-    const overrides = options.initialStateOverrides;
+    const overrides =
+      options.initialStateOverrides !== undefined
+        ? validateInitialStateOverrides(options.initialStateOverrides)
+        : undefined;
     if (overrides) {
       if (overrides.cylinderPositionsMm) {
         pneuState.activeSensorLabels.clear();
@@ -216,7 +347,13 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
   const prevSensors = new Set<string>(pneuState.activeSensorLabels);
 
   const compByLabelOrId = (labelOrId: string) =>
-    doc.components.filter((c) => c.id === labelOrId || c.label === labelOrId);
+    doc.components.filter(
+      (c) =>
+        c.id === labelOrId ||
+        c.label === labelOrId ||
+        c.leftActuation?.label === labelOrId ||
+        c.rightActuation?.label === labelOrId,
+    );
 
   let lastExecutedTick = startTick - 1;
 
@@ -239,7 +376,7 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
             if (c.params.detent === true) {
               elecState.detentLatched[c.id] = !elecState.detentLatched[c.id];
             }
-            if (pneuState.valves[c.id] && c.leftActuation?.type === 'detent') {
+            if (pneuState.valves[c.id] && (c.leftActuation?.type === 'detent' || c.rightActuation?.type === 'detent')) {
               pneuState.valves[c.id].detentLatched = !pneuState.valves[c.id].detentLatched;
             }
           }
@@ -258,7 +395,7 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
         pressedThisTick.add(ev.label);
         for (const c of compByLabelOrId(ev.label)) {
           if (c.params.detent === true) elecState.detentLatched[c.id] = true;
-          if (pneuState.valves[c.id] && c.leftActuation?.type === 'detent') {
+          if (pneuState.valves[c.id] && (c.leftActuation?.type === 'detent' || c.rightActuation?.type === 'detent')) {
             pneuState.valves[c.id].detentLatched = true;
           }
         }
@@ -276,7 +413,7 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
         pressedThisTick.delete(ev.label);
         for (const c of compByLabelOrId(ev.label)) {
           if (c.params.detent === true) elecState.detentLatched[c.id] = false;
-          if (pneuState.valves[c.id] && c.leftActuation?.type === 'detent') {
+          if (pneuState.valves[c.id] && (c.leftActuation?.type === 'detent' || c.rightActuation?.type === 'detent')) {
             pneuState.valves[c.id].detentLatched = false;
           }
         }
@@ -296,7 +433,7 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
           if (c.params.detent === true) {
             elecState.detentLatched[c.id] = !elecState.detentLatched[c.id];
           }
-          if (pneuState.valves[c.id] && c.leftActuation?.type === 'detent') {
+          if (pneuState.valves[c.id] && (c.leftActuation?.type === 'detent' || c.rightActuation?.type === 'detent')) {
             pneuState.valves[c.id].detentLatched = !pneuState.valves[c.id].detentLatched;
           }
         }
@@ -644,7 +781,7 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
     completed: true,
     durationMs,
     stepMs,
-    totalTicks: Math.max(0, lastExecutedTick - startTick),
+    totalTicks: Math.max(0, lastExecutedTick - startTick + 1),
     timeFactor,
     observedSequence,
     events,
