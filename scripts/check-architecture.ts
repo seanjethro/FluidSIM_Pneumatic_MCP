@@ -24,11 +24,12 @@ const LAYER_ORDER: Record<string, string[]> = {
   contracts: ['contracts'],
   prototypes: ['prototypes', 'contracts'],
   catalog: ['catalog', 'contracts', 'prototypes'],
+  ir: ['ir', 'contracts'],
   safety: ['safety', 'contracts'],
-  codec: ['codec', 'prototypes', 'contracts', 'catalog', 'safety'],
-  simulator: ['simulator', 'contracts', 'catalog', 'safety', 'codec', 'prototypes', 'authoring'],
-  authoring: ['authoring', 'contracts', 'catalog', 'safety', 'codec', 'prototypes', 'simulator'],
-  mcp: ['mcp', 'contracts', 'catalog', 'safety', 'codec', 'prototypes', 'simulator', 'authoring'],
+  codec: ['codec', 'prototypes', 'contracts', 'catalog', 'safety', 'ir'],
+  simulator: ['simulator', 'contracts', 'catalog', 'safety', 'codec', 'prototypes', 'authoring', 'ir'],
+  authoring: ['authoring', 'contracts', 'catalog', 'safety', 'codec', 'prototypes', 'simulator', 'ir'],
+  mcp: ['mcp', 'contracts', 'catalog', 'safety', 'codec', 'prototypes', 'simulator', 'authoring', 'ir'],
 };
 
 /** Explicitly grandfathered cross-layer edges required by the native `.ct` compiler/layout pair. */
@@ -36,7 +37,6 @@ const ALLOWED_CROSS_EDGES = new Set<string>([
   'src/codec/ctSvgRenderer.ts->../authoring/topologyNormalizer',
   'src/codec/ctTextCompiler.ts->../authoring/layoutRouter',
   'src/codec/ctTextCompiler.ts->../authoring/topologyNormalizer',
-  'src/codec/prototypes/fluidsim45Prototypes.ts->../ctTransform',
 ]);
 
 function getLayer(relPath: string): string | null {

@@ -1202,8 +1202,8 @@ export function parseCtContainerToDocument(
         layout,
         rawMetadata,
       };
-    } else if (obj.cls === 'AccPneu1' || obj.cls === 'ReservoirP' || obj.cls === 'AirTankP') {
-      const volumeL = getNumberProp(obj.props, 'V', 1.0);
+    } else if (obj.cls === 'AccPneu2' || obj.cls === 'AccPneu1' || obj.cls === 'ReservoirP' || obj.cls === 'AirTankP') {
+      const volumeL = getNumberProp(obj.props, 'VOLUME', getNumberProp(obj.props, 'VOL', getNumberProp(obj.props, 'V', 1.0)));
       const lbl = getCompLabelProp(obj.props);
       node = {
         id,
@@ -1235,14 +1235,26 @@ export function parseCtContainerToDocument(
         layout,
         rawMetadata,
       };
-    } else if (obj.cls === 'PressureSequenceValveP' || obj.cls === 'DFV') {
-      const thresholdBar = getNumberProp(obj.props, 'P_SOLL', 4.0);
+    } else if (obj.cls === 'PressureCompensatorCloserAdjustableP' || obj.cls === 'PressureSequenceValveP' || obj.cls === 'DFV') {
+      const thresholdBar = getNumberProp(obj.props, 'P_SOLL', getNumberProp(obj.props, 'PNOM', 4.0));
       const lbl = getCompLabelProp(obj.props);
       node = {
         id,
         type: 'pressure_sequence_valve',
         ...(lbl ? { label: lbl } : {}),
         params: { thresholdBar },
+        ...(rotDeg !== 0 ? { rotationDeg: rotDeg } : {}),
+        layout,
+        rawMetadata,
+      };
+    } else if (obj.cls === 'DRV2_pneu' || obj.cls === 'PressureReliefValveP') {
+      const reliefPressureBar = getNumberProp(obj.props, 'P_SOLL', 6.0);
+      const lbl = getCompLabelProp(obj.props);
+      node = {
+        id,
+        type: 'pressure_relief_valve',
+        ...(lbl ? { label: lbl } : {}),
+        params: { reliefPressureBar },
         ...(rotDeg !== 0 ? { rotationDeg: rotDeg } : {}),
         layout,
         rawMetadata,

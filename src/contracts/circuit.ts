@@ -16,7 +16,7 @@ export type MirrorMode = 'none' | 'horizontal' | 'vertical' | 'both';
 /** FluidSIM 4.5 numeric FLIPPED code: 0=none, 1=horizontal, 2=vertical, 3=both (H+V). */
 export type FluidSimFlippedCode = 0 | 1 | 2 | 3;
 
-/** Inline pneumatic port terminator mapped directly to FluidSIM PConnection ex_type (EX3 / EX4). */
+/** Inline pneumatic port terminator mapped directly to FluidSIM PConnection ex_type (EX3 silencer / EX1 + closed blind plug). */
 export type PortTerminatorType = 'exhaust_silencer' | 'blind_plug';
 
 export function getSheetDimensions(preset: SheetSizePreset = 'DIN_A4_LANDSCAPE'): {

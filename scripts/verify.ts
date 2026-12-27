@@ -39,7 +39,7 @@ for (const gate of GATES) {
   process.stderr.write(`\n[verify] >>> ${gate.name}\n`);
   const res = spawnSync(gate.cmd, gate.args, {
     stdio: 'inherit',
-    shell: process.platform === 'win32',
+    shell: process.platform === 'win32' && gate.cmd !== process.execPath,
   });
   const durationMs = Date.now() - start;
   const ok = res.status === 0;

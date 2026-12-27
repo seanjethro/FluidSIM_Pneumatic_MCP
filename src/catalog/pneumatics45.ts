@@ -69,8 +69,8 @@ const CATALOG_METADATA: readonly CatalogMetaEntry[] = [
     displayName: 'Compressed Air Reservoir / Tank',
     category: 'air_supply',
     domain: 'pneumatic',
-    description: 'Pneumatic air buffer vessel / pressure accumulator (FluidSIM 4.5 AccPneu1).',
-    keywords: ['reservoir', 'tank', 'accumulator', 'buffer', 'vessel', 'accpneu1'],
+    description: 'Pneumatic air buffer vessel / pressure accumulator (FluidSIM 4.5 AccPneu2).',
+    keywords: ['reservoir', 'tank', 'accumulator', 'buffer', 'vessel', 'accpneu2', 'accpneu1'],
     parameters: [
       { key: 'volumeL', type: 'number', defaultValue: 1.0, unit: 'l', min: 0.01, max: 100, description: 'Internal reservoir volume' },
     ],
@@ -81,7 +81,7 @@ const CATALOG_METADATA: readonly CatalogMetaEntry[] = [
     displayName: 'Exhaust / Silencer Terminator',
     category: 'air_supply',
     domain: 'pneumatic',
-    description: 'Pneumatic exhaust silencer terminator to atmosphere (prefer inline portTerminators in IR v2).',
+    description: 'Pneumatic exhaust silencer terminator to atmosphere (FluidSIM 4.5 PConnection EX3; prefer inline portTerminators).',
     keywords: ['exhaust', 'silencer', 'muffler', 'vent', 'terminator', 'ex3'],
     parameters: [],
     layoutLayer: 3,
@@ -91,8 +91,8 @@ const CATALOG_METADATA: readonly CatalogMetaEntry[] = [
     displayName: 'Blind Plug / Port Blanking Terminator',
     category: 'air_supply',
     domain: 'pneumatic',
-    description: 'Pneumatic port blanking plug terminator (prefer inline portTerminators in IR v2).',
-    keywords: ['blind plug', 'plug', 'cap', 'blanking', 'terminator', 'ex4'],
+    description: 'Pneumatic port blanking plug terminator (FluidSIM 4.5 PConnection EX1 + closed; prefer inline portTerminators).',
+    keywords: ['blind plug', 'plug', 'cap', 'blanking', 'terminator', 'ex1'],
     parameters: [],
     layoutLayer: 3,
   },
@@ -797,13 +797,29 @@ export interface CatalogSearchFilter {
   actuationType?: string;
 }
 
+const VALID_ACTUATION_TYPES = new Set([
+  'none',
+  'pushbutton',
+  'detent',
+  'roller',
+  'idle_return_roller',
+  'pneumatic_pilot',
+  'pneumatic_spring',
+  'solenoid',
+  'spring',
+]);
+
 export function searchCatalog(filter: CatalogSearchFilter = {}): CatalogComponentDef[] {
   const q = filter.query?.trim().toLowerCase();
+  const actFilter = filter.actuationType?.trim().toLowerCase();
+  if (actFilter && !VALID_ACTUATION_TYPES.has(actFilter)) {
+    return [];
+  }
   return PNEUMATICS_45_CATALOG.filter((def) => {
     if (filter.category && def.category !== filter.category) return false;
     if (filter.domain && def.domain !== filter.domain) return false;
     if (filter.portCount !== undefined && def.ports.length !== filter.portCount) return false;
-    if (filter.actuationType) {
+    if (actFilter) {
       if (!def.supportsActuationConfig) return false;
     }
     if (q) {

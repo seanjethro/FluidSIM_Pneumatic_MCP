@@ -11,7 +11,7 @@
  */
 
 import type { PortDomain, PortNormal, PortRole } from '../../contracts/catalog';
-import { FS_UNIT_PER_MM, type SymPrimitive } from '../ctTransform';
+import { FS_UNIT_PER_MM, type SymPrimitive } from '../../contracts/d4Transform';
 
 export interface PrototypeGateDef {
   /** 1-based FluidSIM gate index (gate1, gate2, ...). */
@@ -174,25 +174,25 @@ export const FLUIDSIM45_PROTOTYPES: Readonly<Record<string, FluidSim45Prototype>
 
   air_reservoir: {
     catalogType: 'air_reservoir',
-    fluidsimClass: 'AccPneu1',
-    symSource: 'sym/pneu/psup/pacc1.ct',
+    fluidsimClass: 'AccPneu2',
+    symSource: 'sym/pneu/supply/pacc2.ct',
     verified: true,
-    sizeMm: { width: 16, height: 10 },
-    gdiFlags: 2314243,
+    sizeMm: { width: 22, height: 8 },
+    gdiFlags: 102403,
     usesDxfSym: true,
     gates: [
-      { gateIndex: 1, portName: '1', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 0, y: 5 }, normal: 'W' },
-      { gateIndex: 2, portName: '2', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: false, offsetMm: { x: 16, y: 5 }, normal: 'E' },
+      { gateIndex: 1, portName: '1', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 0, y: 4 }, normal: 'W' },
+      { gateIndex: 2, portName: '2', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: false, offsetMm: { x: 22, y: 4 }, normal: 'E' },
     ],
     defaultSolverProps: [
       ' S VOLUME_FEST B T',
       ' S VOLUME F 1',
     ],
     symPrimitives: [
-      { kind: 'line', x1: 4, y1: 1, x2: 12, y2: 1 },
-      { kind: 'line', x1: 4, y1: 9, x2: 12, y2: 9 },
-      { kind: 'arc', cx: 4, cy: 5, r: 4, startDeg: 90, endDeg: 270 },
-      { kind: 'arc', cx: 12, cy: 5, r: 4, startDeg: 270, endDeg: 90 },
+      { kind: 'line', x1: 4, y1: 0, x2: 18, y2: 0 },
+      { kind: 'line', x1: 4, y1: 8, x2: 18, y2: 8 },
+      { kind: 'arc', cx: 4, cy: 4, r: 4, startDeg: 90, endDeg: 270 },
+      { kind: 'arc', cx: 18, cy: 4, r: 4, startDeg: 270, endDeg: 90 },
     ],
   },
 
@@ -903,48 +903,59 @@ export const FLUIDSIM45_PROTOTYPES: Readonly<Record<string, FluidSim45Prototype>
 
   pressure_sequence_valve: {
     catalogType: 'pressure_sequence_valve',
-    fluidsimClass: 'PressureSequenceValveP',
-    symSource: 'sym/pneu/pv/pv3.ct',
+    fluidsimClass: 'PressureCompensatorCloserAdjustableP',
+    symSource: 'sym/pneu/valve/pcvalve/ppc.ct',
     verified: true,
-    sizeMm: { width: 18, height: 16 },
-    gdiFlags: 2314243,
+    sizeMm: { width: 20, height: 14 },
+    gdiFlags: 604168,
     usesDxfSym: true,
+    usesDxfSym2: true,
     gates: [
-      { gateIndex: 1, portName: '1', connClass: 'PConnection', domain: 'pneumatic', role: 'supply', required: true, offsetMm: { x: 9, y: 16 }, normal: 'S' },
-      { gateIndex: 2, portName: '2', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 9, y: 0 }, normal: 'N' },
-      { gateIndex: 3, portName: '3', connClass: 'PConnection', domain: 'pneumatic', role: 'exhaust', required: false, offsetMm: { x: 14, y: 16 }, normal: 'S' },
-      { gateIndex: 4, portName: '12', connClass: 'PConnection', domain: 'pneumatic', role: 'pilot', required: true, offsetMm: { x: 0, y: 10 }, normal: 'W' },
+      { gateIndex: 1, portName: '2', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 8, y: 0 }, normal: 'N' },
+      { gateIndex: 2, portName: '1', connClass: 'PConnection', domain: 'pneumatic', role: 'supply', required: true, offsetMm: { x: 8, y: 14 }, normal: 'S' },
+      { gateIndex: 3, portName: '3', connClass: 'PConnection', domain: 'pneumatic', role: 'exhaust', required: false, offsetMm: { x: 0, y: 8 }, normal: 'W' },
+      { gateIndex: 4, portName: '12', connClass: 'PConnection', domain: 'pneumatic', role: 'pilot', required: true, offsetMm: { x: 20, y: 10 }, normal: 'E' },
     ],
     defaultSolverProps: [
       ' S P_SOLL_FEST B T',
       ' S P_SOLL F 4',
     ],
     symPrimitives: [
-      { kind: 'rect', x1: 3, y1: 2, x2: 15, y2: 14 },
-      { kind: 'line', x1: 0, y1: 10, x2: 3, y2: 10 },
-      { kind: 'line', x1: 9, y1: 0, x2: 9, y2: 16 },
+      { kind: 'rect', x1: 3, y1: 2, x2: 17, y2: 12 },
+      { kind: 'line', x1: 0, y1: 8, x2: 3, y2: 8 },
+      { kind: 'line', x1: 17, y1: 10, x2: 20, y2: 10 },
+      { kind: 'line', x1: 8, y1: 0, x2: 8, y2: 14 },
+    ],
+    symPrimitives2: [
+      { kind: 'line', x1: 8, y1: 3, x2: 8, y2: 11 },
+      { kind: 'poly', points: [{ x: 8, y: 3 }, { x: 6.8, y: 5 }, { x: 9.2, y: 5 }], fill: true },
     ],
   },
 
   pressure_relief_valve: {
     catalogType: 'pressure_relief_valve',
-    fluidsimClass: 'PressureReliefValveP',
-    symSource: 'sym/pneu/pv/pv1.ct',
+    fluidsimClass: 'DRV2_pneu',
+    symSource: 'sym/pneu/valve/pcvalve/sf8.ct',
     verified: true,
-    sizeMm: { width: 14, height: 14 },
-    gdiFlags: 2314243,
+    sizeMm: { width: 18, height: 16 },
+    gdiFlags: 3,
     usesDxfSym: true,
+    usesDxfSym2: true,
     gates: [
-      { gateIndex: 1, portName: '1', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 7, y: 14 }, normal: 'S' },
-      { gateIndex: 2, portName: '3', connClass: 'PConnection', domain: 'pneumatic', role: 'exhaust', required: true, offsetMm: { x: 7, y: 0 }, normal: 'N' },
+      { gateIndex: 1, portName: '1', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 6, y: 16 }, normal: 'S' },
+      { gateIndex: 2, portName: '3', connClass: 'PConnection', domain: 'pneumatic', role: 'exhaust', required: true, offsetMm: { x: 6, y: 0 }, normal: 'N' },
     ],
     defaultSolverProps: [
       ' S P_SOLL_FEST B T',
       ' S P_SOLL F 6',
     ],
     symPrimitives: [
-      { kind: 'rect', x1: 2, y1: 2, x2: 12, y2: 12 },
-      { kind: 'line', x1: 7, y1: 0, x2: 7, y2: 14 },
+      { kind: 'rect', x1: 2, y1: 2, x2: 14, y2: 14 },
+      { kind: 'line', x1: 6, y1: 0, x2: 6, y2: 16 },
+    ],
+    symPrimitives2: [
+      { kind: 'line', x1: 6, y1: 4, x2: 6, y2: 12 },
+      { kind: 'poly', points: [{ x: 6, y: 4 }, { x: 4.8, y: 6 }, { x: 7.2, y: 6 }], fill: true },
     ],
   },
 
@@ -1266,11 +1277,11 @@ export const FLUIDSIM45_PROTOTYPES: Readonly<Record<string, FluidSim45Prototype>
   timer_relay_off_delay: {
     catalogType: 'timer_relay_off_delay',
     fluidsimClass: 'LRelaismagnet_abfver',
-    symSource: 'sym/electr/e_k009.ct',
+    symSource: 'sym/electr/ladder/l10.ct',
     verified: true,
     sizeMm: { width: 12, height: 10 },
-    gdiFlags: 1146888,
-    usesDxfSym: false,
+    gdiFlags: 602118,
+    usesDxfSym: true,
     gates: twoPortElecGates('A1', 'coil_in', 'A2', 'coil_out', 12, 10),
     defaultSolverProps: [
       ' S DELAY_TIME_FEST B T',
@@ -1350,11 +1361,12 @@ export const FLUIDSIM45_PROTOTYPES: Readonly<Record<string, FluidSim45Prototype>
   relay_contact_changeover: {
     catalogType: 'relay_contact_changeover',
     fluidsimClass: 'LWechsler',
-    symSource: 'sym/electr/e_s003.ct',
+    symSource: 'sym/electr/ladder/l6.ct',
     verified: true,
     sizeMm: { width: 10, height: 10 },
-    gdiFlags: 3665928,
-    usesDxfSym: false,
+    gdiFlags: 12803,
+    usesDxfSym: true,
+    usesDxfSym2: true,
     gates: [
       { gateIndex: 1, portName: '11', connClass: 'EConnection', domain: 'electrical', role: 'contact_com', required: true, offsetMm: { x: 5, y: 0 }, normal: 'N' },
       { gateIndex: 2, portName: '12', connClass: 'EConnection', domain: 'electrical', role: 'contact_nc', required: false, offsetMm: { x: 2, y: 10 }, normal: 'S' },
@@ -1363,9 +1375,11 @@ export const FLUIDSIM45_PROTOTYPES: Readonly<Record<string, FluidSim45Prototype>
     defaultSolverProps: [],
     symPrimitives: [
       { kind: 'line', x1: 5, y1: 0, x2: 5, y2: 3 },
-      { kind: 'line', x1: 5, y1: 3, x2: 2, y2: 7 },
       { kind: 'line', x1: 2, y1: 7, x2: 2, y2: 10 },
       { kind: 'line', x1: 8, y1: 7, x2: 8, y2: 10 },
+    ],
+    symPrimitives2: [
+      { kind: 'line', x1: 5, y1: 3, x2: 2, y2: 7 },
     ],
   },
 
@@ -1413,7 +1427,7 @@ export const FLUIDSIM45_PROTOTYPES: Readonly<Record<string, FluidSim45Prototype>
 };
 
 export function getFluidSim45Prototype(catalogType: string): FluidSim45Prototype | undefined {
-  return FLUIDSIM45_PROTOTYPES[catalogType];
+  return Object.hasOwn(FLUIDSIM45_PROTOTYPES, catalogType) ? FLUIDSIM45_PROTOTYPES[catalogType] : undefined;
 }
 
 export function getPrototypeByFluidSimClass(cls: string): FluidSim45Prototype | undefined {
