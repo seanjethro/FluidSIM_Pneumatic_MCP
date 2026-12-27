@@ -88,8 +88,8 @@ export function getFluidSimPrintableBounds(sheetWidthMm: number, sheetHeightMm: 
 
   if (wMm > 300 || (wMm > 225 && hMm > 225)) {
     // DIN_A3_LANDSCAPE (420 x 297 mm) or dynamically expanded sheet
-    const maxX = wMm <= 425 ? 1105920 : Math.round((wMm - 24) * FS_UNIT_PER_MM);
-    const maxY = hMm <= 305 ? 778240 : Math.round((hMm - 24) * FS_UNIT_PER_MM);
+    const maxX = wMm <= 425 ? 1240000 : Math.max(1240000, Math.round((wMm - 24) * FS_UNIT_PER_MM));
+    const maxY = hMm <= 305 ? 860000 : Math.max(860000, Math.round((hMm - 24) * FS_UNIT_PER_MM));
     return {
       minX: 6144,
       minY: 57344,
@@ -102,8 +102,8 @@ export function getFluidSimPrintableBounds(sheetWidthMm: number, sheetHeightMm: 
   return {
     minX: 6144,
     minY: 57344,
-    maxX: 819200,
-    maxY: 565248,
+    maxX: Math.max(819200, Math.round((wMm - 18) * FS_UNIT_PER_MM)),
+    maxY: Math.max(565248, Math.round((hMm - 20) * FS_UNIT_PER_MM)),
   };
 }
 
@@ -316,7 +316,8 @@ export function routeCtConnections(input: {
 
   const obstacles = [...input.obstacles];
   // A hose can approach a port from outside the symbol, but must not run through
-  // its own device. Keep an unowned interior for symbols with perimeter ports.
+  // its own device. Keep an unowned exact-boundary inner obstacle for symbols
+  // with perimeter ports so wires cannot cut or scrape inside their own body.
   const interiorOwners = new Set<number | string>();
   const byOwner = new Map(obstacles.map((o) => [o.ownerId, o]));
   for (const p of ports.values()) {
@@ -325,19 +326,12 @@ export function routeCtConnections(input: {
       o &&
       p.parentId !== undefined &&
       !p.hidden &&
-      p.cx > o.x1 + 512 &&
-      p.cx < o.x2 - 512 &&
-      p.cy > o.y1 + 512 &&
-      p.cy < o.y2 - 512
+      p.cx > o.x1 + 64 &&
+      p.cx < o.x2 - 64 &&
+      p.cy > o.y1 + 64 &&
+      p.cy < o.y2 - 64
     ) {
       interiorOwners.add(p.parentId);
-    }
-  }
-  for (const o of [...obstacles]) {
-    if (o.ownerId === undefined || interiorOwners.has(o.ownerId)) continue;
-    const inset = 1536;
-    if (o.x2 - o.x1 > 2 * inset && o.y2 - o.y1 > 2 * inset) {
-      obstacles.push({ x1: o.x1 + inset, x2: o.x2 - inset, y1: o.y1 + inset, y2: o.y2 - inset });
     }
   }
   const normalizedObs = obstacles.map((o) => ({
@@ -346,7 +340,19 @@ export function routeCtConnections(input: {
     x2: Math.max(o.x1, o.x2),
     y2: Math.max(o.y1, o.y2),
     ownerKey: o.ownerId !== undefined ? String(o.ownerId) : o.id !== undefined ? String(o.id) : '',
+    isInner: false,
   }));
+  for (const o of obstacles) {
+    if (o.ownerId === undefined || interiorOwners.has(o.ownerId)) continue;
+    normalizedObs.push({
+      x1: Math.min(o.x1, o.x2),
+      y1: Math.min(o.y1, o.y2),
+      x2: Math.max(o.x1, o.x2),
+      y2: Math.max(o.y1, o.y2),
+      ownerKey: '',
+      isInner: true,
+    });
+  }
 
   // 1. Collect mandatory port coords + deterministic Left-Edge Z-channel tracks + obstacle halo tracks
   const PORT_STUB = 6144;
@@ -457,6 +463,7 @@ export function routeCtConnections(input: {
   }
 
   for (const obs of normalizedObs) {
+    if (obs.isInner) continue;
     candidateX.push(obs.x1 - OBS_GAP, obs.x1 - 2048, obs.x2 + 2048, obs.x2 + OBS_GAP);
     candidateY.push(obs.y1 - OBS_GAP, obs.y1 - 2048, obs.y2 + 2048, obs.y2 + OBS_GAP);
   }
@@ -485,12 +492,14 @@ export function routeCtConnections(input: {
   const nodeObsTag = new Int32Array(nx * ny).fill(-1);
 
   const OBS_BODY_PAD = 900;
+  const INNER_TOL = 64;
   for (let oi = 0; oi < obsLen; oi++) {
     const o = normalizedObs[oi];
-    const ox1 = o.x1 - OBS_BODY_PAD;
-    const ox2 = o.x2 + OBS_BODY_PAD;
-    const oy1 = o.y1 - OBS_BODY_PAD;
-    const oy2 = o.y2 + OBS_BODY_PAD;
+    const pad = o.isInner ? INNER_TOL : OBS_BODY_PAD;
+    const ox1 = o.x1 - pad;
+    const ox2 = o.x2 + pad;
+    const oy1 = o.y1 - pad;
+    const oy2 = o.y2 + pad;
 
     // Find overlapping track spans by binary search / scan
     let ixStart = 0;
@@ -506,6 +515,12 @@ export function routeCtConnections(input: {
     for (let iy = iyStart; iy < iyEnd; iy++) {
       const rowBase = iy * nx;
       for (let ix = ixStart; ix < ixEnd; ix++) {
+        if (
+          o.isInner &&
+          !(xs[ix] > o.x1 + INNER_TOL && xs[ix] < o.x2 - INNER_TOL && ys[iy] > o.y1 + INNER_TOL && ys[iy] < o.y2 - INNER_TOL)
+        ) {
+          continue;
+        }
         const idx = rowBase + ix;
         nodeObsTag[idx] = nodeObsTag[idx] === -1 || nodeObsTag[idx] === oi ? oi : -2;
       }
@@ -514,10 +529,12 @@ export function routeCtConnections(input: {
     // Horizontal segments intersecting [ox1, ox2] at y in [oy1, oy2]
     const hLeft = Math.max(0, ixStart - 1);
     const hRight = Math.min(nx - 2, ixEnd);
+    const hSpanX1 = o.isInner ? o.x1 + INNER_TOL : ox1;
+    const hSpanX2 = o.isInner ? o.x2 - INNER_TOL : ox2;
     for (let iy = iyStart; iy < iyEnd; iy++) {
       const rowBase = iy * Math.max(1, nx - 1);
       for (let ix = hLeft; ix <= hRight; ix++) {
-        if (xs[ix + 1] > ox1 && xs[ix] < ox2) {
+        if (xs[ix + 1] > hSpanX1 && xs[ix] < hSpanX2) {
           const idx = rowBase + ix;
           hObsTag[idx] = hObsTag[idx] === -1 || hObsTag[idx] === oi ? oi : -2;
         }
@@ -527,8 +544,10 @@ export function routeCtConnections(input: {
     // Vertical segments intersecting [oy1, oy2] at x in [ox1, ox2]
     const vBot = Math.max(0, iyStart - 1);
     const vTop = Math.min(ny - 2, iyEnd);
+    const vSpanY1 = o.isInner ? o.y1 + INNER_TOL : oy1;
+    const vSpanY2 = o.isInner ? o.y2 - INNER_TOL : oy2;
     for (let iy = vBot; iy <= vTop; iy++) {
-      if (ys[iy + 1] <= oy1 || ys[iy] >= oy2) continue;
+      if (ys[iy + 1] <= vSpanY1 || ys[iy] >= vSpanY2) continue;
       for (let ix = ixStart; ix < ixEnd; ix++) {
         const idx = iy * nx + ix;
         vObsTag[idx] = vObsTag[idx] === -1 || vObsTag[idx] === oi ? oi : -2;
@@ -698,7 +717,11 @@ export function routeCtConnections(input: {
           for (let oi = 0; oi < obsLen; oi++) {
             const o = normalizedObs[oi];
             if (isOwnObs(oi)) continue;
-            if (y >= o.y1 - 512 && y <= o.y2 + 512 && segX2 > o.x1 - 512 && segX1 < o.x2 + 512) {
+            if (o.isInner) {
+              if (y >= o.y1 - INNER_TOL && y <= o.y2 + INNER_TOL && segX2 > o.x1 + INNER_TOL && segX1 < o.x2 - INNER_TOL) {
+                return false;
+              }
+            } else if (y >= o.y1 - OBS_BODY_PAD && y <= o.y2 + OBS_BODY_PAD && segX2 > o.x1 - OBS_BODY_PAD && segX1 < o.x2 + OBS_BODY_PAD) {
               return false;
             }
           }
@@ -736,7 +759,11 @@ export function routeCtConnections(input: {
           for (let oi = 0; oi < obsLen; oi++) {
             const o = normalizedObs[oi];
             if (isOwnObs(oi)) continue;
-            if (x >= o.x1 - 512 && x <= o.x2 + 512 && segY2 > o.y1 - 512 && segY1 < o.y2 + 512) {
+            if (o.isInner) {
+              if (x >= o.x1 - INNER_TOL && x <= o.x2 + INNER_TOL && segY2 > o.y1 + INNER_TOL && segY1 < o.y2 - INNER_TOL) {
+                return false;
+              }
+            } else if (x >= o.x1 - OBS_BODY_PAD && x <= o.x2 + OBS_BODY_PAD && segY2 > o.y1 - OBS_BODY_PAD && segY1 < o.y2 + OBS_BODY_PAD) {
               return false;
             }
           }

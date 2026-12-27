@@ -8,10 +8,10 @@
 
 import type { ComponentNode, ValveActuationSide } from '../core/circuit';
 import type { SymPrimitive } from '../core/d4Transform';
-import { getFluidSim45Prototype } from '../registry/fluidsim45Registry';
-import { parseCtBodyAst } from './ctAst';
+import { computeValveGeometry, type FluidSimValveClass } from '../registry/valveGeometry';
+import { getNumberProp, parseCtBodyAst } from './ctAst';
 
-export type FluidSimValveClass = 'WV_2' | 'WV_3' | 'WV_4' | 'WV_5';
+export type { FluidSimValveClass };
 
 export interface CompiledValveSpec {
   cls: FluidSimValveClass;
@@ -45,7 +45,11 @@ interface EncodedActuationSide {
   cvElPnTok: string;
 }
 
-function encodeSide(side: ValveActuationSide | undefined, isLeft: boolean): EncodedActuationSide {
+function encodeSide(
+  side: ValveActuationSide | undefined,
+  isLeft: boolean,
+  defaultSpring = false,
+): EncodedActuationSide {
   const prefix = isLeft ? 'AL' : 'AR';
   const none = isLeft ? 'ALN' : 'ARN';
 
@@ -63,7 +67,7 @@ function encodeSide(side: ValveActuationSide | undefined, isLeft: boolean): Enco
         break;
       case 'pneumatic_spring':
         pneuSpring = true;
-        if (side.springReturn !== false) spring = true;
+        if (side.springReturn === true) spring = true;
         break;
       case 'pushbutton':
         maCode = `${prefix}_MA5`;
@@ -92,9 +96,11 @@ function encodeSide(side: ValveActuationSide | undefined, isLeft: boolean): Enco
     if (side.manualOverride && maCode === none) {
       maCode = `${prefix}_MA1`;
     }
-    if (side.springReturn && !spring) {
+    if (side.springReturn === true || (defaultSpring && side.springReturn !== false)) {
       spring = true;
     }
+  } else if (defaultSpring) {
+    spring = true;
   }
 
   const stripPrefix = (code: string): string => {
@@ -131,8 +137,12 @@ function getValveBodyCodes(comp: ComponentNode): {
   offsets: string[];
   conDescrCount: number;
 } {
+  const vg = computeValveGeometry(comp);
   const isNormallyOpen =
     comp.params.normallyOpen === true || String(comp.params.normalState ?? '').toUpperCase() === 'NO';
+  const leftOff = vg.leftOffsetInt;
+  const midOff = vg.leftOffsetInt + vg.stepInt;
+  const rightOff = vg.leftOffsetInt + 2 * vg.stepInt;
 
   switch (comp.type) {
     case 'valve_2_2': {
@@ -142,7 +152,7 @@ function getValveBodyCodes(comp: ComponentNode): {
         cls: 'WV_2',
         description: '2/n Way Valve',
         bodyCount: 2,
-        flipOffset: -18432,
+        flipOffset: vg.flipOffset,
         gdiFlags: 1617923,
         leftState: `(1\t${leftCode})`,
         rightState: `(2\t${rightCode})`,
@@ -150,9 +160,9 @@ function getValveBodyCodes(comp: ComponentNode): {
         rightBodyCv: rightCode.slice(1),
         offsets: [
           ' S OFFSET_(2tC4C) I 0',
-          ' S OFFSET_(2tC2B) I 0',
+          ` S OFFSET_(2t${rightCode}) I ${midOff}`,
           ' S OFFSET_(1tC4P) I 24',
-          ' S OFFSET_(1tC2O) I 24',
+          ` S OFFSET_(1t${leftCode}) I ${leftOff}`,
         ],
         conDescrCount: 8,
       };
@@ -164,7 +174,7 @@ function getValveBodyCodes(comp: ComponentNode): {
         cls: 'WV_3',
         description: '3/n Way Valve',
         bodyCount: 2,
-        flipOffset: -18432,
+        flipOffset: vg.flipOffset,
         gdiFlags: 1617923,
         leftState: `(1\t${leftCode})`,
         rightState: `(2\t${rightCode})`,
@@ -172,9 +182,9 @@ function getValveBodyCodes(comp: ComponentNode): {
         rightBodyCv: rightCode.slice(1),
         offsets: [
           ' S OFFSET_(2tC4C) I 0',
-          ' S OFFSET_(2tC3C) I -18',
+          ` S OFFSET_(2t${rightCode}) I ${midOff}`,
           ' S OFFSET_(1tC4P) I 24',
-          ' S OFFSET_(1tC3P) I 6',
+          ` S OFFSET_(1t${leftCode}) I ${leftOff}`,
         ],
         conDescrCount: 9,
       };
@@ -184,15 +194,15 @@ function getValveBodyCodes(comp: ComponentNode): {
         cls: 'WV_4',
         description: '4/n Way Valve',
         bodyCount: 2,
-        flipOffset: -18432,
+        flipOffset: vg.flipOffset,
         gdiFlags: 3102723,
         leftState: '(1\tC4CP)',
         rightState: '(2\tC4PC)',
         leftBodyCv: '4CP',
         rightBodyCv: '4PC',
         offsets: [
-          ' S OFFSET_(1tC4CP) I 6',
-          ' S OFFSET_(2tC4PC) I -18',
+          ` S OFFSET_(1tC4CP) I ${leftOff}`,
+          ` S OFFSET_(2tC4PC) I ${midOff}`,
           ' S OFFSET_(2tC4C) I 0',
           ' S OFFSET_(1tC4P) I 24',
         ],
@@ -210,7 +220,7 @@ function getValveBodyCodes(comp: ComponentNode): {
         cls: 'WV_5',
         description: '5/n Way Valve',
         bodyCount: 3,
-        flipOffset: -30720,
+        flipOffset: vg.flipOffset,
         gdiFlags: 3102723,
         leftState: '(1\tC5CPB)',
         midState: `(2\t${midCode})`,
@@ -219,8 +229,9 @@ function getValveBodyCodes(comp: ComponentNode): {
         midBodyCv: midCode.slice(1),
         rightBodyCv: '5PCB',
         offsets: [
-          ' S OFFSET_(1tC5CPB) I 6',
-          ' S OFFSET_(3tC5PCB) I -30',
+          ` S OFFSET_(1tC5CPB) I ${leftOff}`,
+          ` S OFFSET_(2t${midCode}) I ${midOff}`,
+          ` S OFFSET_(3tC5PCB) I ${rightOff}`,
           ' S OFFSET_(2tC4C) I 0',
           ' S OFFSET_(1tC4P) I 24',
         ],
@@ -233,15 +244,15 @@ function getValveBodyCodes(comp: ComponentNode): {
         cls: 'WV_5',
         description: '5/n Way Valve',
         bodyCount: 2,
-        flipOffset: -30720,
+        flipOffset: vg.flipOffset,
         gdiFlags: 3102723,
         leftState: '(1\tC5CPB)',
         rightState: '(2\tC5PCB)',
         leftBodyCv: '5CPB',
         rightBodyCv: '5PCB',
         offsets: [
-          ' S OFFSET_(1tC5CPB) I 6',
-          ' S OFFSET_(2tC5PCB) I -30',
+          ` S OFFSET_(1tC5CPB) I ${leftOff}`,
+          ` S OFFSET_(2tC5PCB) I ${midOff}`,
           ' S OFFSET_(2tC4C) I 0',
           ' S OFFSET_(1tC4P) I 24',
         ],
@@ -251,16 +262,11 @@ function getValveBodyCodes(comp: ComponentNode): {
 }
 
 export function buildValveSymPrimitives(comp: ComponentNode): SymPrimitive[] {
-  const proto = getFluidSim45Prototype(comp.type);
-  const w = proto?.sizeMm.width ?? 36;
-  const h = proto?.sizeMm.height ?? 12;
-  const is53 = comp.type === 'valve_5_3';
-  const boxW = 8;
-  const numBoxes = is53 ? 3 : 2;
+  const vg = computeValveGeometry(comp);
+  const { is53, boxW, numBoxes, bodyStartXMm: bx0 } = vg;
   const totalBoxesW = boxW * numBoxes;
-  const bx0 = (w - totalBoxesW) / 2;
   const by0 = 2;
-  const by1 = h - 2;
+  const by1 = 10;
   const primitives: SymPrimitive[] = [];
 
   for (let i = 0; i < numBoxes; i++) {
@@ -273,149 +279,285 @@ export function buildValveSymPrimitives(comp: ComponentNode): SymPrimitive[] {
     });
   }
 
+  const drawBottomT = (tx: number): void => {
+    primitives.push({ kind: 'line', x1: tx - 0.667, y1: by1 - 2, x2: tx + 0.667, y2: by1 - 2 });
+    primitives.push({ kind: 'line', x1: tx, y1: by1 - 2, x2: tx, y2: by1 });
+  };
+  const drawTopT = (tx: number): void => {
+    primitives.push({ kind: 'line', x1: tx - 0.667, y1: by0 + 2, x2: tx + 0.667, y2: by0 + 2 });
+    primitives.push({ kind: 'line', x1: tx, y1: by0, x2: tx, y2: by0 + 2 });
+  };
+  const drawUpArrow = (ax: number, yStart = by1): void => {
+    primitives.push({ kind: 'line', x1: ax, y1: yStart, x2: ax, y2: by0 });
+    primitives.push({
+      kind: 'poly',
+      points: [
+        { x: ax, y: by0 },
+        { x: ax - 0.667, y: by0 + 2.667 },
+        { x: ax + 0.667, y: by0 + 2.667 },
+      ],
+      fill: true,
+    });
+  };
+  const drawDownArrow = (ax: number): void => {
+    primitives.push({ kind: 'line', x1: ax, y1: by0, x2: ax, y2: by1 });
+    primitives.push({
+      kind: 'poly',
+      points: [
+        { x: ax, y: by1 },
+        { x: ax + 0.667, y: by1 - 2.667 },
+        { x: ax - 0.667, y: by1 - 2.667 },
+      ],
+      fill: true,
+    });
+  };
+
   const isNO =
     comp.params.normallyOpen === true || String(comp.params.normalState ?? '').toUpperCase() === 'NO';
 
-  if (comp.type === 'valve_2_2' || comp.type === 'valve_3_2') {
-    const drawPassBox = (x0: number): void => {
-      primitives.push({ kind: 'line', x1: x0 + 2.5, y1: by1, x2: x0 + 2.5, y2: by0 });
+  if (comp.type === 'valve_2_2') {
+    // Official cv2.ct geometry: single centered flow/block path at x0 + 4 aligned with ports 1 & 2
+    const drawPass2 = (x0: number): void => drawUpArrow(x0 + 4);
+    const drawBlock2 = (x0: number): void => {
+      drawTopT(x0 + 4);
+      drawBottomT(x0 + 4);
+    };
+    if (isNO) {
+      drawBlock2(bx0);
+      drawPass2(bx0 + boxW);
+    } else {
+      drawPass2(bx0);
+      drawBlock2(bx0 + boxW);
+    }
+  } else if (comp.type === 'valve_3_2') {
+    // Official el1.ct / me1.ct geometry: port 1/2 at x0 + 2, exhaust port 3 at x0 + 6
+    const drawPass3 = (x0: number): void => {
+      drawUpArrow(x0 + 2);
+      drawBottomT(x0 + 6);
+    };
+    const drawExhaust3 = (x0: number): void => {
+      drawBottomT(x0 + 2);
+      primitives.push({ kind: 'line', x1: x0 + 6, y1: by1, x2: x0 + 2, y2: by0 });
       primitives.push({
         kind: 'poly',
         points: [
-          { x: x0 + 2.5, y: by0 + 0.3 },
-          { x: x0 + 1.6, y: by0 + 2.2 },
-          { x: x0 + 3.4, y: by0 + 2.2 },
+          { x: x0 + 6, y: by1 },
+          { x: x0 + 5.399, y: by1 - 2.68 },
+          { x: x0 + 4.213, y: by1 - 2.094 },
         ],
         fill: true,
       });
-      if (comp.type === 'valve_3_2') {
-        primitives.push({ kind: 'line', x1: x0 + 5.8, y1: by1, x2: x0 + 5.8, y2: by1 - 2.2 });
-        primitives.push({ kind: 'line', x1: x0 + 4.8, y1: by1 - 2.2, x2: x0 + 6.8, y2: by1 - 2.2 });
-      }
-    };
-    const drawBlockOrExhaustBox = (x0: number): void => {
-      primitives.push({ kind: 'line', x1: x0 + 2.5, y1: by1, x2: x0 + 2.5, y2: by1 - 2.2 });
-      primitives.push({ kind: 'line', x1: x0 + 1.5, y1: by1 - 2.2, x2: x0 + 3.5, y2: by1 - 2.2 });
-      if (comp.type === 'valve_3_2') {
-        primitives.push({ kind: 'line', x1: x0 + 2.5, y1: by0, x2: x0 + 5.8, y2: by1 });
-        primitives.push({
-          kind: 'poly',
-          points: [
-            { x: x0 + 5.8, y: by1 - 0.3 },
-            { x: x0 + 4.3, y: by1 - 1.8 },
-            { x: x0 + 5.9, y: by1 - 2.3 },
-          ],
-          fill: true,
-        });
-      } else {
-        primitives.push({ kind: 'line', x1: x0 + 2.5, y1: by0, x2: x0 + 2.5, y2: by0 + 2.2 });
-        primitives.push({ kind: 'line', x1: x0 + 1.5, y1: by0 + 2.2, x2: x0 + 3.5, y2: by0 + 2.2 });
-      }
     };
     if (isNO) {
-      drawBlockOrExhaustBox(bx0);
-      drawPassBox(bx0 + boxW);
+      drawExhaust3(bx0);
+      drawPass3(bx0 + boxW);
     } else {
-      drawPassBox(bx0);
-      drawBlockOrExhaustBox(bx0 + boxW);
+      drawPass3(bx0);
+      drawExhaust3(bx0 + boxW);
     }
-  } else {
-    const drawLeftFlow = (x0: number): void => {
-      primitives.push({ kind: 'line', x1: x0 + 4, y1: by1, x2: x0 + 2, y2: by0 });
-      primitives.push({ kind: 'line', x1: x0 + 6, y1: by0, x2: x0 + 6.5, y2: by1 });
-      if (comp.type !== 'valve_4_2') {
-        primitives.push({ kind: 'line', x1: x0 + 1.5, y1: by1, x2: x0 + 1.5, y2: by1 - 2 });
-        primitives.push({ kind: 'line', x1: x0 + 0.7, y1: by1 - 2, x2: x0 + 2.3, y2: by1 - 2 });
-      }
+  } else if (comp.type === 'valve_5_2' || is53) {
+    // Official el3.ct / el5.ct / pn3.ct / TP202_12l.ct 12 mm ISO 1219 boxes
+    const drawLeftFlow12 = (x0: number): void => {
+      drawDownArrow(x0 + 10);
+      primitives.push({ kind: 'line', x1: x0 + 6, y1: by1, x2: x0 + 2, y2: by0 });
+      primitives.push({
+        kind: 'poly',
+        points: [
+          { x: x0 + 2, y: by0 },
+          { x: x0 + 2.596, y: by0 + 2.683 },
+          { x: x0 + 3.788, y: by0 + 2.087 },
+        ],
+        fill: true,
+      });
+      drawBottomT(x0 + 2);
     };
-    const drawRightFlow = (x0: number): void => {
-      primitives.push({ kind: 'line', x1: x0 + 4, y1: by1, x2: x0 + 6, y2: by0 });
-      primitives.push({ kind: 'line', x1: x0 + 2, y1: by0, x2: x0 + 1.5, y2: by1 });
-      if (comp.type !== 'valve_4_2') {
-        primitives.push({ kind: 'line', x1: x0 + 6.5, y1: by1, x2: x0 + 6.5, y2: by1 - 2 });
-        primitives.push({ kind: 'line', x1: x0 + 5.7, y1: by1 - 2, x2: x0 + 7.3, y2: by1 - 2 });
-      }
+    const drawRightFlow12 = (x0: number): void => {
+      drawDownArrow(x0 + 2);
+      primitives.push({ kind: 'line', x1: x0 + 6, y1: by1, x2: x0 + 10, y2: by0 });
+      primitives.push({
+        kind: 'poly',
+        points: [
+          { x: x0 + 10, y: by0 },
+          { x: x0 + 9.404, y: by0 + 2.683 },
+          { x: x0 + 8.211, y: by0 + 2.087 },
+        ],
+        fill: true,
+      });
+      drawBottomT(x0 + 10);
     };
-    drawLeftFlow(bx0);
+
+    drawLeftFlow12(bx0);
     if (is53) {
       const mx0 = bx0 + boxW;
-      primitives.push({ kind: 'line', x1: mx0 + 2, y1: by0, x2: mx0 + 2, y2: by0 + 2.2 });
-      primitives.push({ kind: 'line', x1: mx0 + 1, y1: by0 + 2.2, x2: mx0 + 3, y2: by0 + 2.2 });
-      primitives.push({ kind: 'line', x1: mx0 + 6, y1: by0, x2: mx0 + 6, y2: by0 + 2.2 });
-      primitives.push({ kind: 'line', x1: mx0 + 5, y1: by0 + 2.2, x2: mx0 + 7, y2: by0 + 2.2 });
-      primitives.push({ kind: 'line', x1: mx0 + 4, y1: by1, x2: mx0 + 4, y2: by1 - 2.2 });
-      primitives.push({ kind: 'line', x1: mx0 + 3, y1: by1 - 2.2, x2: mx0 + 5, y2: by1 - 2.2 });
-      drawRightFlow(bx0 + 2 * boxW);
+      const centerType = String(comp.params.centerType ?? 'closed').toLowerCase();
+      if (centerType === 'exhaust' || centerType === 'exhausted' || centerType === 'open_exhaust') {
+        drawDownArrow(mx0 + 2);
+        drawDownArrow(mx0 + 10);
+        drawBottomT(mx0 + 6);
+      } else if (centerType === 'pressurized') {
+        const yMid = (by0 + by1) / 2;
+        primitives.push({ kind: 'line', x1: mx0 + 6, y1: by1, x2: mx0 + 6, y2: yMid });
+        primitives.push({ kind: 'line', x1: mx0 + 2, y1: yMid, x2: mx0 + 10, y2: yMid });
+        drawUpArrow(mx0 + 2, yMid);
+        drawUpArrow(mx0 + 10, yMid);
+        drawBottomT(mx0 + 2);
+        drawBottomT(mx0 + 10);
+      } else {
+        drawTopT(mx0 + 2);
+        drawTopT(mx0 + 10);
+        drawBottomT(mx0 + 2);
+        drawBottomT(mx0 + 6);
+        drawBottomT(mx0 + 10);
+      }
+      drawRightFlow12(bx0 + 2 * boxW);
     } else {
-      drawRightFlow(bx0 + boxW);
+      drawRightFlow12(bx0 + boxW);
     }
+  } else {
+    // valve_4_2 — official cv4.ct 8 mm boxes: parallel arrows left, crossed arrows right
+    const lx0 = bx0;
+    drawUpArrow(lx0 + 2);
+    drawDownArrow(lx0 + 6);
+    const rx0 = bx0 + boxW;
+    primitives.push({ kind: 'line', x1: rx0 + 2, y1: by1, x2: rx0 + 6, y2: by0 });
+    primitives.push({
+      kind: 'poly',
+      points: [
+        { x: rx0 + 6, y: by0 },
+        { x: rx0 + 5.404, y: by0 + 2.683 },
+        { x: rx0 + 4.211, y: by0 + 2.087 },
+      ],
+      fill: true,
+    });
+    primitives.push({ kind: 'line', x1: rx0 + 2, y1: by0, x2: rx0 + 6, y2: by1 });
+    primitives.push({
+      kind: 'poly',
+      points: [
+        { x: rx0 + 6, y: by1 },
+        { x: rx0 + 5.404, y: by1 - 2.683 },
+        { x: rx0 + 4.211, y: by1 - 2.087 },
+      ],
+      fill: true,
+    });
   }
 
-  const drawSideActuation = (side: ValveActuationSide | undefined, isLeft: boolean): void => {
-    if (!side || side.type === 'none') return;
-    const edgeX = isLeft ? bx0 : bx0 + totalBoxesW;
-    const dir = isLeft ? -1 : 1;
+  // Official FluidSIM 4.5 7-segment mechanical spring zigzag (width=4mm, amplitude=+-1.833mm)
+  const drawSpringZigzag = (ox: number, dir: -1 | 1, cy: number, stackedTop: boolean): void => {
+    primitives.push({ kind: 'line', x1: ox, y1: cy, x2: ox + dir * 0.333, y2: cy - 1.833 });
+    primitives.push({ kind: 'line', x1: ox + dir * 0.333, y1: cy - 1.833, x2: ox + dir * 1, y2: cy + 1.833 });
+    primitives.push({ kind: 'line', x1: ox + dir * 1, y1: cy + 1.833, x2: ox + dir * 1.667, y2: cy - 1.833 });
+    primitives.push({ kind: 'line', x1: ox + dir * 1.667, y1: cy - 1.833, x2: ox + dir * 2.333, y2: cy + 1.833 });
+    primitives.push({ kind: 'line', x1: ox + dir * 2.333, y1: cy + 1.833, x2: ox + dir * 3, y2: cy - 1.833 });
+    primitives.push({ kind: 'line', x1: ox + dir * 3, y1: cy - 1.833, x2: ox + dir * 3.667, y2: cy + 1.833 });
+    primitives.push({ kind: 'line', x1: ox + dir * 3.667, y1: cy + 1.833, x2: ox + dir * 4, y2: cy });
+    if (stackedTop) {
+      primitives.push({ kind: 'line', x1: ox, y1: cy - 1.833, x2: ox, y2: by0 });
+      primitives.push({ kind: 'line', x1: ox, y1: by0, x2: ox - dir * 4, y2: by0 });
+    }
+  };
 
-    const drawSpring = (ox: number): void => {
-      primitives.push({ kind: 'line', x1: ox, y1: by0 + 2, x2: ox + dir * 1.5, y2: by1 - 2 });
-      primitives.push({ kind: 'line', x1: ox + dir * 1.5, y1: by1 - 2, x2: ox + dir * 3, y2: by0 + 2 });
-      primitives.push({ kind: 'line', x1: ox + dir * 3, y1: by0 + 2, x2: ox + dir * 4.5, y2: by1 - 2 });
-    };
+  // Official TP202_12l.ct pneumatic-spring box [─<|] (6 mm wide, y=6..10)
+  const drawPneumaticSpringBox = (ox: number, dir: -1 | 1): void => {
+    const x1 = Math.min(ox, ox + dir * 6);
+    const x2 = Math.max(ox, ox + dir * 6);
+    primitives.push({ kind: 'rect', x1, y1: 6, x2, y2: 10 });
+    primitives.push({ kind: 'line', x1: ox + dir * 6, y1: 6, x2: ox + dir * 3.333, y2: 8 });
+    primitives.push({ kind: 'line', x1: ox + dir * 3.333, y1: 8, x2: ox + dir * 6, y2: 10 });
+    primitives.push({ kind: 'line', x1: ox + dir * 3.333, y1: 8, x2: ox, y2: 8 });
+  };
+
+  const drawManualOverride = (ox: number, dir: -1 | 1, outerXOff: number): void => {
+    const stemX = ox + dir * outerXOff;
+    const barX = ox + dir * (outerXOff + 3.6);
+    const railEndX = ox + dir * (outerXOff - 0.133);
+    primitives.push({ kind: 'line', x1: ox, y1: 6, x2: stemX, y2: 6 });
+    primitives.push({ kind: 'line', x1: stemX, y1: 6, x2: stemX, y2: 2.833 });
+    primitives.push({ kind: 'line', x1: barX, y1: 2.533, x2: barX, y2: 5.733 });
+    primitives.push({ kind: 'line', x1: railEndX, y1: 3.333, x2: barX, y2: 3.333 });
+    primitives.push({ kind: 'line', x1: railEndX, y1: 4.933, x2: barX, y2: 4.933 });
+  };
+
+  const drawSideActuation = (side: ValveActuationSide | undefined, isLeft: boolean): void => {
+    const edgeX = isLeft ? bx0 : bx0 + totalBoxesW;
+    const dir: -1 | 1 = isLeft ? -1 : 1;
+
+    // 5/3 centering springs or explicit combined springReturn stacked above bottom actuation
+    const hasBottomAct = Boolean(side && side.type !== 'none' && side.type !== 'spring');
+    const drawTopSpring =
+      (is53 && (!side || side.springReturn !== false)) ||
+      (hasBottomAct && side?.springReturn === true);
+    if (drawTopSpring) {
+      drawSpringZigzag(edgeX, dir, 1.333, true);
+    }
+
+    if (!side || side.type === 'none') return;
 
     if (side.type === 'spring') {
-      drawSpring(edgeX);
-    } else if (side.type === 'pneumatic_spring') {
-      drawSpring(edgeX);
-      primitives.push({
-        kind: 'poly',
-        points: [
-          { x: edgeX + dir * 4.5, y: by1 - 2.5 },
-          { x: edgeX + dir * 2.5, y: by1 - 1 },
-          { x: edgeX + dir * 2.5, y: by1 - 4 },
-        ],
-      });
-    } else if (side.type === 'solenoid') {
-      const sx1 = Math.min(edgeX, edgeX + dir * 4.8);
-      const sx2 = Math.max(edgeX, edgeX + dir * 4.8);
-      primitives.push({ kind: 'rect', x1: sx1, y1: by0 + 1.5, x2: sx2, y2: by1 - 1.5 });
-      primitives.push({ kind: 'line', x1: sx1 + 1, y1: by1 - 1.5, x2: sx2 - 1, y2: by0 + 1.5 });
+      if (!is53) drawSpringZigzag(edgeX, dir, 8, false);
+      return;
+    }
+
+    if (side.type === 'pneumatic_spring') {
+      drawPneumaticSpringBox(edgeX, dir);
+      return;
+    }
+
+    if (side.type === 'solenoid') {
       if (side.internalPilot) {
-        primitives.push({
-          kind: 'poly',
-          points: [
-            { x: edgeX + dir * 0.4, y: by0 + 4 },
-            { x: edgeX + dir * 1.8, y: by0 + 2.8 },
-            { x: edgeX + dir * 1.8, y: by0 + 5.2 },
-          ],
-        });
+        // Official el1.ct / el3.ct / TP202_12l.ct 12 mm piloted solenoid + optional |= override
+        const pilX1 = Math.min(edgeX, edgeX + dir * 6);
+        const pilX2 = Math.max(edgeX, edgeX + dir * 6);
+        primitives.push({ kind: 'rect', x1: pilX1, y1: 6, x2: pilX2, y2: 10 });
+        primitives.push({ kind: 'line', x1: edgeX + dir * 6, y1: 6, x2: edgeX + dir * 3.333, y2: 8 });
+        primitives.push({ kind: 'line', x1: edgeX + dir * 3.333, y1: 8, x2: edgeX + dir * 6, y2: 10 });
+        const solX1 = Math.min(edgeX + dir * 6, edgeX + dir * 12);
+        const solX2 = Math.max(edgeX + dir * 6, edgeX + dir * 12);
+        primitives.push({ kind: 'rect', x1: solX1, y1: 6, x2: solX2, y2: 10 });
+        primitives.push({ kind: 'line', x1: edgeX + dir * 8, y1: 6, x2: edgeX + dir * 10, y2: 10 });
+        if (side.manualOverride) {
+          drawManualOverride(edgeX, dir, 6);
+        }
+      } else {
+        // Official demo_07.ct 6 mm non-piloted solenoid + optional |= override above
+        const solX1 = Math.min(edgeX, edgeX + dir * 6);
+        const solX2 = Math.max(edgeX, edgeX + dir * 6);
+        primitives.push({ kind: 'rect', x1: solX1, y1: 6, x2: solX2, y2: 10 });
+        primitives.push({ kind: 'line', x1: edgeX + dir * 2, y1: 6, x2: edgeX + dir * 4, y2: 10 });
+        if (side.manualOverride) {
+          const barX = edgeX + dir * 5.667;
+          primitives.push({ kind: 'line', x1: barX, y1: 2.533, x2: barX, y2: 5.733 });
+          primitives.push({ kind: 'line', x1: edgeX, y1: 3.333, x2: barX, y2: 3.333 });
+          primitives.push({ kind: 'line', x1: edgeX, y1: 4.933, x2: barX, y2: 4.933 });
+        }
       }
-      if (side.manualOverride) {
-        const mx = edgeX + dir * 5.8;
-        primitives.push({ kind: 'line', x1: edgeX + dir * 4.8, y1: by0 + 3, x2: mx, y2: by0 + 3 });
-        primitives.push({ kind: 'line', x1: mx, y1: by0 + 1.8, x2: mx, y2: by0 + 4.2 });
-      }
-    } else if (side.type === 'pneumatic_pilot') {
-      const px1 = Math.min(edgeX, edgeX + dir * 4.5);
-      const px2 = Math.max(edgeX, edgeX + dir * 4.5);
-      primitives.push({ kind: 'rect', x1: px1, y1: by0 + 1.5, x2: px2, y2: by1 - 1.5 });
-      primitives.push({
-        kind: 'poly',
-        points: [
-          { x: edgeX + dir * 0.8, y: by0 + 4 },
-          { x: edgeX + dir * 3.5, y: by0 + 2.5 },
-          { x: edgeX + dir * 3.5, y: by0 + 5.5 },
-        ],
-      });
-    } else if (side.type === 'pushbutton' || side.type === 'detent') {
-      primitives.push({ kind: 'line', x1: edgeX, y1: by0 + 2.5, x2: edgeX + dir * 4, y2: by0 + 2.5 });
-      primitives.push({ kind: 'line', x1: edgeX, y1: by1 - 2.5, x2: edgeX + dir * 4, y2: by1 - 2.5 });
-      primitives.push({ kind: 'line', x1: edgeX + dir * 4, y1: by0 + 1.5, x2: edgeX + dir * 4, y2: by1 - 1.5 });
+      return;
+    }
+
+    if (side.type === 'pneumatic_pilot') {
+      // Official pn3.ct 6 mm pilot chamber [▷]
+      primitives.push({ kind: 'line', x1: edgeX + dir * 6, y1: 8, x2: edgeX + dir * 4.333, y2: 8 });
+      primitives.push({ kind: 'line', x1: edgeX + dir * 4.333, y1: 6.667, x2: edgeX + dir * 4.333, y2: 9.333 });
+      primitives.push({ kind: 'line', x1: edgeX + dir * 4.333, y1: 6.667, x2: edgeX + dir * 2.333, y2: 8 });
+      primitives.push({ kind: 'line', x1: edgeX + dir * 2.333, y1: 8, x2: edgeX + dir * 4.333, y2: 9.333 });
+      primitives.push({ kind: 'line', x1: edgeX + dir * 2.333, y1: 8, x2: edgeX, y2: 8 });
+      return;
+    }
+
+    if (side.type === 'pushbutton' || side.type === 'detent') {
+      const endX = edgeX + dir * 5.667;
+      primitives.push({ kind: 'line', x1: edgeX, y1: 7, x2: endX, y2: 7 });
+      primitives.push({ kind: 'line', x1: edgeX, y1: 9, x2: endX, y2: 9 });
+      primitives.push({ kind: 'line', x1: endX, y1: 6, x2: endX, y2: 10 });
       if (side.type === 'detent') {
-        primitives.push({ kind: 'line', x1: edgeX + dir * 2, y1: by0 + 1, x2: edgeX + dir * 2.8, y2: by0 + 2.5 });
+        primitives.push({ kind: 'line', x1: edgeX + dir * 2.333, y1: 7, x2: edgeX + dir * 3, y2: 8.333 });
+        primitives.push({ kind: 'line', x1: edgeX + dir * 3, y1: 8.333, x2: edgeX + dir * 3.667, y2: 7 });
       }
-    } else if (side.type === 'roller' || side.type === 'idle_return_roller') {
-      primitives.push({ kind: 'line', x1: edgeX, y1: by0 + 3, x2: edgeX + dir * 3, y2: by0 + 3 });
-      primitives.push({ kind: 'circle', cx: edgeX + dir * 4.2, cy: by0 + 3, r: 1.2 });
+      return;
+    }
+
+    if (side.type === 'roller' || side.type === 'idle_return_roller') {
+      primitives.push({ kind: 'line', x1: edgeX, y1: 8, x2: edgeX + dir * 3.6, y2: 8 });
+      primitives.push({ kind: 'circle', cx: edgeX + dir * 4.8, cy: 8, r: 1.2 });
     }
   };
 
@@ -427,8 +569,9 @@ export function buildValveSymPrimitives(comp: ComponentNode): SymPrimitive[] {
 
 export function compileFluidSim45Valve(comp: ComponentNode): CompiledValveSpec {
   const body = getValveBodyCodes(comp);
-  const left = encodeSide(comp.leftActuation, true);
-  const right = encodeSide(comp.rightActuation, false);
+  const isCenter = body.bodyCount === 3;
+  const left = encodeSide(comp.leftActuation, true, isCenter);
+  const right = encodeSide(comp.rightActuation, false, isCenter);
 
   const flow =
     typeof comp.params.nominalFlowLMin === 'number' && Number.isFinite(comp.params.nominalFlowLMin)
@@ -437,7 +580,6 @@ export function compileFluidSim45Valve(comp: ComponentNode): CompiledValveSpec {
 
   const initialState = String(comp.params.initialState ?? 'right').toLowerCase();
   const isInitialLeft = initialState === 'left';
-  const isCenter = body.bodyCount === 3;
 
   const posReset = isCenter
     ? body.midState!
@@ -519,7 +661,7 @@ export function compileFluidSim45Valve(comp: ComponentNode): CompiledValveSpec {
   // Catalog port numbers are offset from the hose centres. These are the
   // unscaled descriptor offsets from TP101 B_4_20, Grafcet18 and golden 01.
   const offsets: Record<string, number[][]> = {
-    WV_2: [[13,-4],[12,4]],
+    WV_2: [[-10,-4],[12,4]],
     WV_3: [[-10,-4],[-10,4],[12,4]],
     WV_4: [[-10,-4],[12,-4],[-10,4],[12,4]],
     WV_5: [[-10,-4],[12,-4],[-10,4],[7,12],[12,4]],
@@ -607,12 +749,28 @@ export function verifyCtValveSolverInvariants(ctBody: string): ValveSolverInvari
           reason: 'Invalid actuation token AL_PE1_PE2 / AR_PE1_PE2 (must be AL_PE1/AR_PE1 + PILOT_L/R B T).',
         });
       }
-      const expectedFlipOffset = obj.cls === 'WV_5' ? -30720 : -18432;
-      if (obj.flip !== expectedFlipOffset && obj.flip !== 0) {
+      const allowedFlipOffsets = new Set([0, 6144, -18432, -30720, -36864, -49152]);
+      if (!allowedFlipOffsets.has(obj.flip)) {
         valveErrors.push({
           cls: obj.cls,
           objId: obj.objId,
-          reason: `Invalid header col7 flipOffset ${obj.flip} on ${obj.cls} (expected ${expectedFlipOffset}; mirror must use S FLIPPED I <n>).`,
+          reason: `Invalid header col7 flipOffset ${obj.flip} on ${obj.cls} (expected FluidSIM 4.5 offset in {0, 6144, -18432, -30720, -36864, -49152}; mirror must use S FLIPPED I <n>).`,
+        });
+      }
+      const posM1 = joined.match(/S SWITCHED_POS S \(1\t([^)]+)\)/);
+      const posM2 = joined.match(/S SWITCHED_POS_R S \(2\t([^)]+)\)/);
+      if (posM1 && !joined.includes(`S OFFSET_(1t${posM1[1]}) I `)) {
+        valveErrors.push({
+          cls: obj.cls,
+          objId: obj.objId,
+          reason: `Missing OFFSET_(1t${posM1[1]}) matching SWITCHED_POS on ${obj.cls}.`,
+        });
+      }
+      if (posM2 && !joined.includes(`S OFFSET_(2t${posM2[1]}) I `)) {
+        valveErrors.push({
+          cls: obj.cls,
+          objId: obj.objId,
+          reason: `Missing OFFSET_(2t${posM2[1]}) matching SWITCHED_POS_R on ${obj.cls}.`,
         });
       }
       const gates = gatesByParentIdx.get(obj.idx) ?? [];

@@ -304,7 +304,7 @@ test('FluidSIM 4.5 format & solver regression: numeric BEGINSYM, L-before-S, zer
   const compiledWv2 = compileFluidSim45Valve(wv2Comp);
   assert.ok(compiledWv2, 'Expected WV_2 valve compilation');
   assert.equal(compiledWv2.cls, 'WV_2');
-  assert.equal(compiledWv2.flipOffset, -18432);
+  assert.equal(compiledWv2.flipOffset, -36864);
   assert.ok(compiledWv2.props.some((p) => p.includes('C2B')), `Expected C2B in WV_2 props: ${compiledWv2.props.join(', ')}`);
   assert.ok(compiledWv2.props.some((p) => p.includes('C2O')), `Expected C2O in WV_2 props: ${compiledWv2.props.join(', ')}`);
   assert.ok(compiledWv2.props.includes(' S CONF_L I 1'), 'Expected CONF_L=1 for internalPilot');
@@ -322,7 +322,7 @@ test('FluidSIM 4.5 format & solver regression: numeric BEGINSYM, L-before-S, zer
   const compiledWv5 = compileFluidSim45Valve(wv5Closed);
   assert.ok(compiledWv5, 'Expected WV_5 5/3 closed center compilation');
   assert.equal(compiledWv5.cls, 'WV_5');
-  assert.equal(compiledWv5.flipOffset, -30720);
+  assert.equal(compiledWv5.flipOffset, -49152);
   assert.ok(compiledWv5.props.some((p) => p.includes('C5B')), `Expected C5B closed center in WV_5 props: ${compiledWv5.props.join(', ')}`);
   assert.ok(compiledWv5.props.includes(' S CONF_L I 1'), 'Expected CONF_L=1 for internalPilot');
   assert.ok(compiledWv5.props.includes(' S CONF_R I 0'), 'Expected CONF_R=0 when internalPilot is false');
@@ -391,7 +391,7 @@ test('FluidSIM 4.5 format & solver regression: numeric BEGINSYM, L-before-S, zer
   assert.ok(decoded.ctBody.includes('lampe '), 'Expected lampe class for indicator_lamp');
 
   // Authentic col7 flipOffset + S FLIPPED I <n> on both valve and non-valve mirrored components
-  assert.ok(/WV_5 O\d+ -?\d+ -?\d+ -?\d+ -?\d+ 0 -30720 /.test(decoded.ctBody), 'Expected WV_5 header col7=-30720');
+  assert.ok(/WV_5 O\d+ -?\d+ -?\d+ -?\d+ -?\d+ 0 -49152 /.test(decoded.ctBody), 'Expected piloted WV_5 header col7=-49152');
   assert.ok(decoded.ctBody.includes(' S FLIPPED I 1'), 'Expected S FLIPPED I 1 on horizontally mirrored WV_5');
   assert.ok(/NozzleP O\d+ -?\d+ -?\d+ -?\d+ -?\d+ 0 0 /.test(decoded.ctBody), 'Expected non-valve NozzleP header col7=0 even when mirrored');
   assert.ok(decoded.ctBody.includes(' S FLIPPED I 2'), 'Expected S FLIPPED I 2 on vertically mirrored NozzleP');

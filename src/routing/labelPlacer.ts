@@ -157,17 +157,36 @@ function generateCandidatePositions(
   if (sym.type === 'pneumatic_manifold') {
     base.push(
       { x: b.x, y: b.y - h - gap, prefPenalty: 0 },
-      { x: b.x + 10, y: b.y - h - gap, prefPenalty: 1 },
+      { x: b.x + 12, y: b.y - h - gap, prefPenalty: 0.5 },
+      { x: b.x + 28, y: b.y - h - gap, prefPenalty: 0.8 },
+      { x: b.x + 44, y: b.y - h - gap, prefPenalty: 1.0 },
+      { x: b.x - w - gap, y: cy, prefPenalty: 1.2 },
       { x: b.x, y: b.y + b.height + gap, prefPenalty: 2 },
+      { x: b.x + 12, y: b.y + b.height + gap, prefPenalty: 2.5 },
+      { x: b.x + 28, y: b.y + b.height + gap, prefPenalty: 3 },
+    );
+  } else if (sym.type === 'swivel_drive') {
+    // Keep PAR1b designations clear of left/right l1/l2 end-position markers
+    const swivelSideGap = 10.5;
+    base.push(
+      { x: b.x - w - swivelSideGap, y: cy, prefPenalty: 0 },
+      { x: b.x + b.width + swivelSideGap, y: cy, prefPenalty: 1 },
+      { x: b.x - w - swivelSideGap, y: b.y, prefPenalty: 2 },
+      { x: b.x + b.width + swivelSideGap, y: b.y, prefPenalty: 3 },
+      { x: cx, y: b.y + b.height + gap, prefPenalty: 5 },
+      { x: b.x, y: b.y + b.height + gap, prefPenalty: 6 },
+      { x: b.x - w - swivelSideGap, y: b.y - h - gap, prefPenalty: 8 },
     );
   } else if (sym.isActuator) {
+    // Prefer left of cylinder barrel so designations never crowd R_SCHALT above or piston rod on right
     base.push(
-      { x: b.x, y: b.y - h - gap, prefPenalty: 0 },
-      { x: cx, y: b.y - h - gap, prefPenalty: 1 },
-      { x: b.x - w - gap, y: cy, prefPenalty: 2 },
+      { x: b.x - w - gap - 0.6, y: cy, prefPenalty: 0 },
+      { x: b.x - w - gap - 0.6, y: b.y, prefPenalty: 1 },
+      { x: b.x, y: b.y + b.height + gap, prefPenalty: 2 },
       { x: cx, y: b.y + b.height + gap, prefPenalty: 3 },
-      { x: b.x, y: b.y + b.height + gap, prefPenalty: 4 },
-      { x: b.x + b.width + gap, y: cy, prefPenalty: 6 },
+      { x: b.x, y: b.y - h - gap, prefPenalty: 5 },
+      { x: cx, y: b.y - h - gap, prefPenalty: 6 },
+      { x: b.x + b.width + gap, y: cy, prefPenalty: 7 },
     );
   } else if (sym.isValve) {
     // Keep +-6.5mm horizontal clearance from solenoid/pilot/spring actuation glyphs
@@ -234,6 +253,16 @@ export function placeSchematicLabels(input: LabelPlacementInput): PlacedTextLabe
     sectionFontMm = 3.6,
   } = input;
 
+  const isStandardA3 = sheetBoundsMm.y + sheetBoundsMm.height >= 260 && sheetBoundsMm.y + sheetBoundsMm.height <= 290;
+  const maxSymBottom = symbols.length > 0 ? Math.max(...symbols.map((s) => s.boxMm.y + s.boxMm.height)) : 0;
+  const effectiveSheetBounds: RectMm =
+    isStandardA3 && maxSymBottom <= 250
+      ? {
+          ...sheetBoundsMm,
+          height: Math.min(sheetBoundsMm.height, 256 - sheetBoundsMm.y),
+        }
+      : sheetBoundsMm;
+
   const obstacles: RectMm[] = [...reservedBoxesMm];
   for (const s of symbols) {
     obstacles.push(s.boxMm);
@@ -244,6 +273,24 @@ export function placeSchematicLabels(input: LabelPlacementInput): PlacedTextLabe
         { x: s.boxMm.x - 6.5, y: s.boxMm.y, width: 6.5, height: s.boxMm.height },
         { x: s.boxMm.x + s.boxMm.width, y: s.boxMm.y, width: 6.5, height: s.boxMm.height },
       );
+    }
+    if (s.type === 'swivel_drive') {
+      // Keep -3A1 clear of PAR1b l1/l2 end-position markers on left and right sides
+      obstacles.push(
+        { x: s.boxMm.x - 8.5, y: s.boxMm.y - 3, width: 8.5, height: s.boxMm.height + 6 },
+        { x: s.boxMm.x + s.boxMm.width, y: s.boxMm.y - 3, width: 8.5, height: s.boxMm.height + 6 },
+      );
+    }
+    if (s.type.startsWith('cylinder_')) {
+      const ruleZone: RectMm = {
+        x: s.boxMm.x - 4,
+        y: s.boxMm.y - 14,
+        width: Math.max(s.boxMm.width + 8, 36),
+        height: 14,
+      };
+      if (reservedBoxesMm.some((rb) => rectOverlapArea(rb, ruleZone, 0.5) > 0)) {
+        obstacles.push(ruleZone);
+      }
     }
   }
 
@@ -256,7 +303,7 @@ export function placeSchematicLabels(input: LabelPlacementInput): PlacedTextLabe
     let score = prefPenalty;
     let obstacleHit = false;
 
-    if (!isInsideBounds(cand, sheetBoundsMm)) {
+    if (!isInsideBounds(cand, effectiveSheetBounds)) {
       score += 20_000;
       obstacleHit = true;
     }
@@ -339,13 +386,14 @@ export function placeSchematicLabels(input: LabelPlacementInput): PlacedTextLabe
     const explicitCenter = groupSyms.find((s) => s.sectionCenterMm !== undefined)?.sectionCenterMm;
     const targetCenterX = explicitCenter ?? (minX + maxX) / 2;
     const centerX = targetCenterX - width / 2;
-    const band0Y = Math.max(sheetBoundsMm.y + 1, 22);
+    const isTallSheet = effectiveSheetBounds.y + effectiveSheetBounds.height >= 240;
+    const band0Y = Math.max(effectiveSheetBounds.y + 1, isTallSheet ? 25 : 22);
     const isBottomRailSection = minY > 120 && explicitCenter === undefined;
 
     const candidates: Array<{ x: number; y: number; prefPenalty: number }> = isBottomRailSection
       ? [
-          { x: centerX, y: Math.max(sheetBoundsMm.y + 1, minY - height - 5), prefPenalty: 0 },
-          { x: minX, y: Math.max(sheetBoundsMm.y + 1, minY - height - 5), prefPenalty: 2 },
+          { x: centerX, y: Math.max(effectiveSheetBounds.y + 1, minY - height - 5), prefPenalty: 0 },
+          { x: minX, y: Math.max(effectiveSheetBounds.y + 1, minY - height - 5), prefPenalty: 2 },
           { x: minX - width - 4, y: minY, prefPenalty: 4 },
           { x: maxX + 4, y: minY, prefPenalty: 5 },
           { x: centerX, y: maxY + 5, prefPenalty: 7 },
@@ -354,19 +402,28 @@ export function placeSchematicLabels(input: LabelPlacementInput): PlacedTextLabe
         ]
       : [
           { x: centerX, y: band0Y, prefPenalty: -10 },
-          { x: centerX, y: Math.max(sheetBoundsMm.y + 1, 20), prefPenalty: -8 },
-          { x: centerX, y: Math.max(sheetBoundsMm.y + 1, 24), prefPenalty: -7 },
+          ...(isTallSheet
+            ? [
+                { x: centerX, y: Math.max(effectiveSheetBounds.y + 1, 26), prefPenalty: -9 },
+                { x: centerX, y: Math.max(effectiveSheetBounds.y + 1, 24), prefPenalty: -8 },
+                { x: centerX, y: Math.max(effectiveSheetBounds.y + 1, 27), prefPenalty: -7 },
+                { x: centerX, y: Math.max(effectiveSheetBounds.y + 1, 28), prefPenalty: -6 },
+              ]
+            : [
+                { x: centerX, y: Math.max(effectiveSheetBounds.y + 1, 20), prefPenalty: -8 },
+                { x: centerX, y: Math.max(effectiveSheetBounds.y + 1, 24), prefPenalty: -7 },
+              ]),
           { x: minX, y: band0Y, prefPenalty: -5 },
           { x: maxX - width, y: band0Y, prefPenalty: -4 },
           { x: centerX - 10, y: band0Y, prefPenalty: -3 },
           { x: centerX + 10, y: band0Y, prefPenalty: -2 },
           { x: centerX - 20, y: band0Y, prefPenalty: -1 },
           { x: centerX + 20, y: band0Y, prefPenalty: 0 },
-          { x: centerX, y: Math.max(sheetBoundsMm.y + 1, minY - height - 5), prefPenalty: 2 },
-          { x: minX, y: Math.max(sheetBoundsMm.y + 1, minY - height - 5), prefPenalty: 4 },
-          { x: maxX - width, y: Math.max(sheetBoundsMm.y + 1, minY - height - 5), prefPenalty: 5 },
-          { x: centerX, y: Math.max(sheetBoundsMm.y + 1, minY - height - 11), prefPenalty: 7 },
-          { x: centerX, y: Math.max(sheetBoundsMm.y + 1, minY - height - 18), prefPenalty: 9 },
+          { x: centerX, y: Math.max(effectiveSheetBounds.y + 1, minY - height - 5), prefPenalty: 2 },
+          { x: minX, y: Math.max(effectiveSheetBounds.y + 1, minY - height - 5), prefPenalty: 4 },
+          { x: maxX - width, y: Math.max(effectiveSheetBounds.y + 1, minY - height - 5), prefPenalty: 5 },
+          { x: centerX, y: Math.max(effectiveSheetBounds.y + 1, minY - height - 11), prefPenalty: 7 },
+          { x: centerX, y: Math.max(effectiveSheetBounds.y + 1, minY - height - 18), prefPenalty: 9 },
           { x: centerX, y: maxY + 5, prefPenalty: 10 },
           { x: minX, y: maxY + 5, prefPenalty: 11 },
           { x: maxX - width, y: maxY + 5, prefPenalty: 12 },
@@ -375,13 +432,13 @@ export function placeSchematicLabels(input: LabelPlacementInput): PlacedTextLabe
           { x: maxX + 4, y: minY, prefPenalty: 17 },
         ];
 
-    let bestBox = clampToBounds({ x: centerX, y: band0Y, width, height }, sheetBoundsMm);
+    let bestBox = clampToBounds({ x: centerX, y: band0Y, width, height }, effectiveSheetBounds);
     let bestScore = Number.POSITIVE_INFINITY;
     let bestObsHit = true;
     let bestWireHits = 0;
 
     for (const c of candidates) {
-      const box = clampToBounds({ x: c.x, y: c.y, width, height }, sheetBoundsMm);
+      const box = clampToBounds({ x: c.x, y: c.y, width, height }, effectiveSheetBounds);
       const res = scoreBox(box, c.prefPenalty);
       if (res.score < bestScore) {
         bestScore = res.score;
@@ -419,14 +476,14 @@ export function placeSchematicLabels(input: LabelPlacementInput): PlacedTextLabe
 
     let bestBox = clampToBounds(
       { x: sym.boxMm.x + sym.boxMm.width + 1.8, y: sym.boxMm.y, width, height },
-      sheetBoundsMm,
+      effectiveSheetBounds,
     );
     let bestScore = Number.POSITIVE_INFINITY;
     let bestObsHit = true;
     let bestWireHits = 0;
 
     for (const c of candidates) {
-      const box = clampToBounds({ x: c.x, y: c.y, width, height }, sheetBoundsMm);
+      const box = clampToBounds({ x: c.x, y: c.y, width, height }, effectiveSheetBounds);
       const res = scoreBox(box, c.prefPenalty);
       if (res.score < bestScore) {
         bestScore = res.score;

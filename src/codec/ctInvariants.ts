@@ -111,22 +111,22 @@ export function verifyCtWireGeometryInvariants(
   }
 
   const printable = getFluidSimPrintableBounds(sheetW, sheetH);
-  // Generous outer drawable margin matching real A4 (860160x614400) and A3 / expanded sheets
+  // Generous outer drawable margin matching real A4 (912384x645120) and A3 (1290240x912384) / expanded sheets
   const isPortrait = sheetW <= 225 && sheetH >= 280;
   const maxX = isPortrait
     ? Math.max(printable.maxX + 16 * 1024, sheetW * 3072)
     : sheetW > 425
       ? Math.max(printable.maxX + 24 * 1024, sheetW * 3072)
       : sheetW > 300 || (sheetW > 225 && sheetH > 225)
-        ? 1167360
-        : 860160;
+        ? 1290240
+        : Math.max(860160, sheetW * 3072);
   const maxY = isPortrait
     ? Math.max(printable.maxY + 16 * 1024, sheetH * 3072)
     : sheetH > 305
       ? Math.max(printable.maxY + 24 * 1024, sheetH * 3072)
       : sheetW > 300 || (sheetW > 225 && sheetH > 225)
-        ? 860160
-        : 614400;
+        ? 912384
+        : Math.max(614400, sheetH * 3072);
 
   const objByIdx = new Map<number, RawCtObject>();
   const parentByChild = new Map<number, number>();
@@ -203,8 +203,25 @@ export function verifyCtWireGeometryInvariants(
   let nonOrthogonalSegments = 0;
   const details: string[] = [];
 
+  const interiorParentIds = new Set<number>();
+  for (const p of ports) {
+    if (p.hidden || typeof p.parentId !== 'number' || p.parentId < 0) continue;
+    const ownerObj = objByIdx.get(p.parentId);
+    if (
+      ownerObj &&
+      p.cx > ownerObj.x1 + 512 &&
+      p.cx < ownerObj.x2 - 512 &&
+      p.cy > ownerObj.y1 + 512 &&
+      p.cy < ownerObj.y2 - 512
+    ) {
+      interiorParentIds.add(p.parentId);
+    }
+  }
+
   for (const seg of allSegments) {
-    if (Math.abs(seg.ax - seg.bx) > 2 && Math.abs(seg.ay - seg.by) > 2) {
+    const isHoriz = Math.abs(seg.ay - seg.by) <= 2;
+    const isVert = Math.abs(seg.ax - seg.bx) <= 2;
+    if (!isHoriz && !isVert) {
       nonOrthogonalSegments++;
     }
     const minX = Math.min(seg.ax, seg.bx);
@@ -218,17 +235,40 @@ export function verifyCtWireGeometryInvariants(
     const pFrom = parentByChild.get(seg.fromIdx);
     const pTo = parentByChild.get(seg.toIdx);
     for (const obs of obstacles) {
-      if (obs.ownerId === pFrom || obs.ownerId === pTo) continue;
+      const isOwnParent = obs.ownerId === pFrom || obs.ownerId === pTo;
+      if (isOwnParent) {
+        if (typeof obs.ownerId === 'number' && interiorParentIds.has(obs.ownerId)) continue;
+        const ownHit = isHoriz
+          ? seg.ay >= obs.y1 - 64 && seg.ay <= obs.y2 + 64 && maxSegX > obs.x1 + 64 && minX < obs.x2 - 64
+          : isVert
+            ? seg.ax >= obs.x1 - 64 && seg.ax <= obs.x2 + 64 && maxSegY > obs.y1 + 64 && minY < obs.y2 - 64
+            : segmentIntersectsRectInterior(
+                seg.ax,
+                seg.ay,
+                seg.bx,
+                seg.by,
+                obs.x1 + 64,
+                obs.y1 + 64,
+                obs.x2 - 64,
+                obs.y2 - 64,
+              );
+        if (ownHit) {
+          wireThroughBodyHits++;
+          details.push(`Wire segment intersects own perimeter body ${obs.cls}#idx${String(obs.ownerId)}`);
+          break;
+        }
+        continue;
+      }
       if (
         segmentIntersectsRectInterior(
           seg.ax,
           seg.ay,
           seg.bx,
           seg.by,
-          obs.x1 + 512,
-          obs.y1 + 512,
-          obs.x2 - 512,
-          obs.y2 - 512,
+          obs.x1 + 64,
+          obs.y1 + 64,
+          obs.x2 - 64,
+          obs.y2 - 64,
         )
       ) {
         wireThroughBodyHits++;
@@ -379,14 +419,14 @@ export function verifyCtVisualLayoutInvariants(
         symIds.add(currentSymId);
         continue;
       }
-      if (!/^[1-5]\s+-?\d+/.test(line)) {
+      if (!/^[1-7]\s+-?\d+/.test(line)) {
         formatErrors.push(`Invalid non-numeric BEGINSYM primitive opcode: "${line.slice(0, 60)}"`);
       } else {
         currentSymPrimCount++;
-        const nums = line
-          .split(/\s+/)
-          .slice(1)
-          .map((n) => Number(n));
+        const parts = line.split(/\s+/);
+        const op = Number(parts[0]);
+        const numericSlice = op === 7 ? parts.slice(1, 3) : parts.slice(1);
+        const nums = numericSlice.map((n) => Number(n));
         if (nums.some((n) => Number.isFinite(n) && n !== 0)) {
           currentSymHasNonZero = true;
         }
@@ -481,6 +521,47 @@ export function verifyCtVisualLayoutInvariants(
         formatErrors.push(
           `PAV1#O${obj.objId} emits ${pavGates.length} gates (official FluidSIM 4.5 PAV1 supports strictly 2 gates: 1 and 1v).`,
         );
+      }
+    }
+
+    if (obj.cls === 'PTriconnection') {
+      const ptriGates = ast.gates.filter((g) => g.parentId === obj.idx);
+      const gateIdSet = new Set(ptriGates.map((g) => g.childId));
+      const wiredGateIds = new Set<number>();
+      let chainedToPTri = false;
+      for (const con of ast.connections) {
+        const aIn = gateIdSet.has(con.portObjA);
+        const bIn = gateIdSet.has(con.portObjB);
+        if (aIn) {
+          wiredGateIds.add(con.portObjA);
+          const peerParent = ast.gates.find((g) => g.childId === con.portObjB)?.parentId;
+          if (peerParent !== undefined && ast.objects[peerParent]?.cls === 'PTriconnection') {
+            chainedToPTri = true;
+          }
+        }
+        if (bIn) {
+          wiredGateIds.add(con.portObjB);
+          const peerParent = ast.gates.find((g) => g.childId === con.portObjA)?.parentId;
+          if (peerParent !== undefined && ast.objects[peerParent]?.cls === 'PTriconnection') {
+            chainedToPTri = true;
+          }
+        }
+      }
+      if (chainedToPTri) {
+        for (const g of ptriGates) {
+          const go = ast.objects[g.childId];
+          if (!go) continue;
+          if (!wiredGateIds.has(g.childId)) {
+            formatErrors.push(
+              `PTriconnection#O${obj.objId} is chained to another PTriconnection with unwired gate O${go.objId} (crashes FluidSIM 4.5 parameter solver).`,
+            );
+          }
+          if (go.props.some((p) => p.includes('S closed B T') || /ex_type S EX[13]/.test(p))) {
+            formatErrors.push(
+              `PTriconnection#O${obj.objId} is chained with forbidden EX1/EX3/closed terminator on gate O${go.objId} (0/544 official files).`,
+            );
+          }
+        }
       }
     }
 

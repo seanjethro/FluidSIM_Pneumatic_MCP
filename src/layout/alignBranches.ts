@@ -1,24 +1,52 @@
 import type { CircuitDocument, ComponentNode } from '../core/circuit';
 import { transformBox } from '../core/d4Transform';
 import { getFluidSim45Prototype } from '../registry/fluidsim45Registry';
-import { symbolPort, symbolRotation } from '../routing/schematicGeometry';
+import { symbolPort, symbolRotation, symbolSize } from '../routing/schematicGeometry';
 
 type Link = { node: ComponentNode; port: string; peerPort: string };
+const VALVES_GAP_MM = 16;
+const INLINE_GAP_MM = 10;
 const terminal = (n: ComponentNode) => ['blind_plug', 'exhaust_silencer'].includes(n.type);
 const valve = (n: ComponentNode) => /^valve_[2345]_[23]$/.test(n.type);
 const actuator = (n: ComponentNode) => /^(cylinder_|swivel_drive|vacuum_sucker|air_motor)/.test(n.type);
 const supplyAcc = (n: ComponentNode) =>
   ['pressure_switch_pew', 'pressure_switch_differential', 'pressure_gauge', 'accumulator', 'pressure_regulator', 'shutoff_valve', 'air_filter'].includes(n.type);
 const size = (n: ComponentNode) => {
-  const s = getFluidSim45Prototype(n.type)!.sizeMm;
+  const s = symbolSize(n);
   return transformBox(s.width, s.height, symbolRotation(n));
 };
 const round = (n: number) => Number(n.toFixed(2));
 const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
-const name = (n: ComponentNode) => n.sectionLabel || n.group || n.label || n.id;
+const name = (n: ComponentNode) => n.group || n.sectionLabel || n.label || n.id;
 const byName = (a: ComponentNode, b: ComponentNode) =>
   name(a).localeCompare(name(b), 'en', { numeric: true }) ||
   (a.label || a.id).localeCompare(b.label || b.id, 'en', { numeric: true });
+const branchNumPrefix = (group: ComponentNode[]): number | undefined => {
+  for (const c of group) {
+    const m = c.group?.trim().match(/^(\d+)/);
+    if (m) return Number(m[1]);
+  }
+  for (const c of group) {
+    const m = c.sectionLabel?.trim().match(/^(\d+)/);
+    if (m) return Number(m[1]);
+  }
+  return undefined;
+};
+
+interface HorizontalFootprint {
+  leftWing: number;
+  bodyW: number;
+  rightWing: number;
+  totalW: number;
+}
+
+function getHorizontalFootprint(n: ComponentNode): HorizontalFootprint {
+  const boxW = size(n).w;
+  if (!valve(n)) {
+    return { leftWing: 0, bodyW: boxW, rightWing: 0, totalW: boxW };
+  }
+  return { leftWing: 0, bodyW: boxW, rightWing: 0, totalW: boxW };
+}
 
 function nudgeMonotoneTaps(
   taps: Array<{ x: number; port: string }>,
@@ -141,11 +169,18 @@ export function alignBranches(doc: CircuitDocument, width: number, height: numbe
   }
 
   const key = (group: ComponentNode[]) =>
-    group.find((c) => c.sectionLabel) ??
     group.find((c) => c.group) ??
+    group.find((c) => c.sectionLabel) ??
     group.find(actuator) ??
     group[0];
-  groups.sort((a, b) => byName(key(a), key(b)));
+  groups.sort((a, b) => {
+    const na = branchNumPrefix(a);
+    const nb = branchNumPrefix(b);
+    if (na !== undefined && nb !== undefined && na !== nb) return na - nb;
+    if (na !== undefined && nb === undefined) return -1;
+    if (na === undefined && nb !== undefined) return 1;
+    return byName(key(a), key(b));
+  });
 
   if (!groups.length || (width - 36) / groups.length < 60) return false;
 
@@ -155,11 +190,11 @@ export function alignBranches(doc: CircuitDocument, width: number, height: numbe
   if (sources.length > 1 || services.length > 1 || buses.length > 2) return false;
 
   const isA3Tall = height >= 265;
-  const actuatorY = isA3Tall ? 48 : 38;
-  const band3Top = isA3Tall ? 80 : 66;
-  const valveY = isA3Tall ? 182 : buses.length > 0 ? 136 : 148;
-  const railSupY = isA3Tall ? 225 : Math.min(height - 34, valveY + 34);
-  const railExhY = isA3Tall ? 248 : Math.min(height - 16, railSupY + 20);
+  const actuatorY = isA3Tall ? 54 : 38;
+  const band3Top = isA3Tall ? 92 : 66;
+  const valveY = isA3Tall ? 178 : buses.length > 0 ? 136 : 148;
+  const railSupY = isA3Tall ? 216 : Math.min(height - 34, valveY + 34);
+  const railExhY = isA3Tall ? 238 : Math.min(height - 16, railSupY + 20);
 
   // Side-branch leaf accessories hanging off a junction below an actuator (e.g. PSW_2B1 on J_VAC_2)
   const sidePeers = new Map<ComponentNode, ComponentNode>();
@@ -226,13 +261,20 @@ export function alignBranches(doc: CircuitDocument, width: number, height: numbe
     return sortedLvls.map((lv) => byLvl.get(lv)!);
   });
 
-  // Allocate proportional column spans (equal when all fit comfortably)
-  const usableW = width - 36;
-  const colMinWidths = rows.map((col) => {
-    let maxRowW = 54;
+  // Allocate proportional column spans inside FluidSIM A3 red border (<= 346mm) with >=16mm inter/intra-valve gap
+  const leftMargin = width >= 400 ? 14 : 16;
+  const usableW = width >= 400 ? Math.min(width - 36, 332) : width - 36;
+  const leftInterPad = (idx: number) => (idx === 0 ? 0 : VALVES_GAP_MM / 2);
+  const rightInterPad = (idx: number) => (idx === rows.length - 1 ? 4 : VALVES_GAP_MM / 2);
+  const colMinWidths = rows.map((col, idx) => {
+    let maxRowW = 54 + leftInterPad(idx) + rightInterPad(idx);
     for (const row of col) {
-      const sumW = row.reduce((s, n) => s + size(n).w, 0) + Math.max(0, row.length - 1) * 14 + 24;
-      maxRowW = Math.max(maxRowW, sumW);
+      const hasValves = row.some(valve);
+      const sumW = hasValves
+        ? row.reduce((s, n) => s + getHorizontalFootprint(n).totalW, 0) +
+          Math.max(0, row.length - 1) * VALVES_GAP_MM
+        : row.reduce((s, n) => s + size(n).w, 0) + Math.max(0, row.length - 1) * 14 + 12;
+      maxRowW = Math.max(maxRowW, sumW + leftInterPad(idx) + rightInterPad(idx));
     }
     return maxRowW;
   });
@@ -257,11 +299,13 @@ export function alignBranches(doc: CircuitDocument, width: number, height: numbe
   };
   const worldX = (node: ComponentNode, port: string) => node.layout!.x + symbolPort(node, port).x;
 
-  let colLeft = 18;
+  let colLeft = leftMargin;
   for (const [i, column] of rows.entries()) {
     const span = colSpans[i];
-    const cx = colLeft + span / 2;
     const colRight = colLeft + span;
+    const usableLeft = colLeft + leftInterPad(i);
+    const usableRight = colRight - rightInterPad(i);
+    const cx = (usableLeft + usableRight) / 2;
 
     // Precompute vertical Band 2 / Band 3 / Band 4 Y coordinates for this column
     const topIdx = column.length - 1;
@@ -314,11 +358,25 @@ export function alignBranches(doc: CircuitDocument, width: number, height: numbe
       }
     }
 
+    // Precompute upper actuator port X offsets so 2-port inline rows align straight beneath actuator A/B ports
+    const singleUpperAct = hasTopActuator && column[topIdx].length === 1 ? column[topIdx][0] : undefined;
+    const actLowerPorts = singleUpperAct
+      ? adjacent(singleUpperAct)
+          .filter((l) => column[topIdx - 1].includes(l.node))
+          .map((l) => l.peerPort)
+      : [];
+    const actPortsMeanX =
+      singleUpperAct && actLowerPorts.length > 0
+        ? mean(actLowerPorts.map((p) => symbolPort(singleUpperAct, p).x))
+        : singleUpperAct
+          ? size(singleUpperAct).w / 2
+          : 0;
+
     for (const [k, row] of column.entries()) {
       const lowerSet = new Set(k > 0 ? column[k - 1] : []);
       const upperSet = new Set(k + 1 < column.length ? column[k + 1] : []);
       const maxItemW = Math.max(12, ...row.map((n) => size(n).w));
-      const pitch = Math.max(maxItemW + 11, Math.min(34, (span - 12) / Math.max(1, row.length)));
+      const pitch = Math.max(maxItemW + 11, Math.min(30, (usableRight - usableLeft - 8) / Math.max(1, row.length)));
 
       // Orient unspecified inline devices along vertical flow
       for (const n of row) {
@@ -338,10 +396,16 @@ export function alignBranches(doc: CircuitDocument, width: number, height: numbe
         }
       }
 
+      const alignToUpperActuator =
+        singleUpperAct !== undefined &&
+        k === topIdx - 1 &&
+        row.filter((n) => adjacent(n).some((l) => l.node === singleUpperAct)).length >= 2;
+
       const positions = row
         .map((n) => {
           const lower = adjacent(n).filter((l) => lowerSet.has(l.node));
           const upper = adjacent(n).filter((l) => upperSet.has(l.node));
+          const upperAct = singleUpperAct ? upper.filter((l) => l.node === singleUpperAct) : [];
           const pilot = pilotTarget(n);
           let axis = cx;
           if (sidePeers.has(n)) {
@@ -349,13 +413,26 @@ export function alignBranches(doc: CircuitDocument, width: number, height: numbe
             const hostLower = adjacent(hostJ).filter((l) => lowerSet.has(l.node));
             const hostAxis = hostLower.length ? mean(hostLower.map((l) => worldX(l.node, l.peerPort))) : cx;
             axis = hostAxis + 16;
+          } else if (alignToUpperActuator && upperAct.length > 0 && singleUpperAct) {
+            axis = mean(
+              upperAct.map((l) => cx - actPortsMeanX + symbolPort(singleUpperAct, l.peerPort).x),
+            );
           } else if (lower.length > 0) {
             axis = mean(lower.map((l) => worldX(l.node, l.peerPort)));
           } else if (pilot) {
             axis = cx + Math.sign(symbolPort(pilot.node, pilot.peerPort).x - size(pilot.node).w / 2);
           }
 
-          const anchors = lower.length > 0 ? lower : upper;
+          const sideHost = sidePeers.get(n);
+          const sideAnchor = sideHost ? adjacent(n).filter((l) => l.node === sideHost) : [];
+          const anchors =
+            sideAnchor.length > 0
+              ? sideAnchor
+              : alignToUpperActuator && upperAct.length > 0
+                ? upperAct
+                : lower.length > 0
+                  ? lower
+                  : upper;
           const dx =
             anchors.length > 0
               ? mean(anchors.map((l) => symbolPort(n, l.port).x))
@@ -366,26 +443,46 @@ export function alignBranches(doc: CircuitDocument, width: number, height: numbe
         })
         .sort((a, b) => a.axis - b.axis || byName(a.n, b.n));
 
-      const spread = positions.some(
-        (p, j) => j > 0 && p.axis - p.dx < positions[j - 1].axis - positions[j - 1].dx + size(positions[j - 1].n).w + 10,
-      );
+      const hasValveRow = positions.some((p) => valve(p.n));
+      let placedXs: number[];
+      if (hasValveRow) {
+        const footprints = positions.map((p) => getHorizontalFootprint(p.n));
+        const totalFootW =
+          footprints.reduce((s, f) => s + f.totalW, 0) +
+          Math.max(0, positions.length - 1) * VALVES_GAP_MM;
+        const extra = Math.max(0, usableRight - usableLeft - totalFootW);
+        placedXs = new Array<number>(positions.length);
+        let cursor = usableLeft + extra / 2;
+        for (let j = 0; j < positions.length; j++) {
+          const fp = footprints[j];
+          placedXs[j] = cursor + fp.leftWing;
+          cursor += fp.totalW + VALVES_GAP_MM;
+        }
+      } else {
+        const spread = positions.some(
+          (p, j) =>
+            j > 0 &&
+            p.axis - p.dx <
+              positions[j - 1].axis - positions[j - 1].dx + size(positions[j - 1].n).w + INLINE_GAP_MM,
+        );
 
-      const placedXs = positions.map(({ n, axis, dx }, j) => {
-        const rawX = (spread ? cx + (j - (row.length - 1) / 2) * pitch : axis) - dx;
-        return Math.max(colLeft + 2, Math.min(colRight - size(n).w - 2, rawX));
-      });
-      // Enforce strictly non-overlapping horizontal clearance within the row
-      for (let j = 1; j < placedXs.length; j++) {
-        const minNext = placedXs[j - 1] + size(positions[j - 1].n).w + 10;
-        if (placedXs[j] < minNext) placedXs[j] = minNext;
-      }
-      const lastIdx = placedXs.length - 1;
-      if (lastIdx >= 0 && placedXs[lastIdx] + size(positions[lastIdx].n).w > colRight - 2) {
-        const overflow = placedXs[lastIdx] + size(positions[lastIdx].n).w - (colRight - 2);
-        for (let j = 0; j < placedXs.length; j++) placedXs[j] -= overflow;
-        for (let j = lastIdx - 1; j >= 0; j--) {
-          const maxCur = placedXs[j + 1] - size(positions[j].n).w - 10;
-          if (placedXs[j] > maxCur) placedXs[j] = maxCur;
+        placedXs = positions.map(({ n, axis, dx }, j) => {
+          const rawX = (spread ? cx + (j - (row.length - 1) / 2) * pitch : axis) - dx;
+          return Math.max(colLeft + 2, Math.min(colRight - size(n).w - 2, rawX));
+        });
+        // Enforce strictly non-overlapping horizontal clearance within the row
+        for (let j = 1; j < placedXs.length; j++) {
+          const minNext = placedXs[j - 1] + size(positions[j - 1].n).w + INLINE_GAP_MM;
+          if (placedXs[j] < minNext) placedXs[j] = minNext;
+        }
+        const lastIdx = placedXs.length - 1;
+        if (lastIdx >= 0 && placedXs[lastIdx] + size(positions[lastIdx].n).w > colRight - 2) {
+          const overflow = placedXs[lastIdx] + size(positions[lastIdx].n).w - (colRight - 2);
+          for (let j = 0; j < placedXs.length; j++) placedXs[j] -= overflow;
+          for (let j = lastIdx - 1; j >= 0; j--) {
+            const maxCur = placedXs[j + 1] - size(positions[j].n).w - INLINE_GAP_MM;
+            if (placedXs[j] > maxCur) placedXs[j] = maxCur;
+          }
         }
       }
 
@@ -424,7 +521,7 @@ export function alignBranches(doc: CircuitDocument, width: number, height: numbe
   }
 
   const minRailX = service ? 22 + size(service).w + 10 : sources[0] ? 16 + size(sources[0]).w + 10 : 18;
-  const maxRailX = width - 18;
+  const maxRailX = leftMargin + usableW;
 
   // Supply accessories (e.g. PEW_0B1 on supply bus)
   let accCursorX = minRailX;
@@ -507,6 +604,10 @@ export function alignBranches(doc: CircuitDocument, width: number, height: numbe
     const nudged = nudgeMonotoneTaps(taps, minRailX, maxRailX, 6.5);
     if (nudged.some((t, j) => j > 0 && t.x - nudged[j - 1].x < 6.0)) return false;
 
+    if (nudged.length >= 2 && Math.round((nudged[0].x + nudged[nudged.length - 1].x) * 100) % 2 !== 0) {
+      const last = nudged[nudged.length - 1];
+      last.x = round(last.x + 0.01 <= maxRailX ? last.x + 0.01 : last.x - 0.01);
+    }
     if (!isExh) supplyTapXs = nudged.map((t) => t.x);
 
     const origin = round((nudged[0].x + nudged[nudged.length - 1].x - size(bus).w) / 2);
@@ -515,7 +616,7 @@ export function alignBranches(doc: CircuitDocument, width: number, height: numbe
   }
 
   // Inline terminators have no separate symbol in FluidSIM; give them stable non-overlapping IR coords
-  const termBaseY = isA3Tall ? Math.min(height - 20, railExhY + 18) : height - 18;
+  const termBaseY = isA3Tall ? Math.min(height - 20, railExhY + 14) : height - 18;
   for (const [i, n] of nodes.filter(terminal).entries()) {
     if (adjacent(n).length !== 1) return false;
     place(n, Math.min(width - 20, 78 + 14 * i), termBaseY);

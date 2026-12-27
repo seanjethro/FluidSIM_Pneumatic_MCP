@@ -22,7 +22,7 @@ import {
 import { normalizeCircuitTopology } from '../ir/lowerTopology';
 import { getCatalogComponent, getFluidSim45Prototype } from '../registry/fluidsim45Registry';
 import { routeDocumentConnectionsMm } from '../routing/wireRouter';
-import { symbolPort, symbolRotation } from '../routing/schematicGeometry';
+import { symbolPort, symbolRotation, symbolSize } from '../routing/schematicGeometry';
 import { alignBranches } from './alignBranches';
 
 const GRID_MM = 5;
@@ -57,11 +57,8 @@ export function getEffectiveOrientation(comp: ComponentNode): {
 }
 
 export function getBaseDimensionsMm(comp: ComponentNode): { w: number; h: number } {
-  const proto = getFluidSim45Prototype(comp.type);
-  return {
-    w: proto?.sizeMm.width ?? 20,
-    h: proto?.sizeMm.height ?? 12,
-  };
+  const s = symbolSize(comp);
+  return { w: s.width, h: s.height };
 }
 
 export function getRotatedDimensions(comp: ComponentNode): { w: number; h: number } {
@@ -397,8 +394,18 @@ export function autoLayoutCircuit(
     }
 
     const branchSortKey = (group: ComponentNode[]): string => {
-      const sec = group.find((c) => c.group || c.sectionLabel);
-      if (sec) return `0:${sec.group || sec.sectionLabel}`;
+      for (const c of group) {
+        const m = c.group?.trim().match(/^(\d+)/);
+        if (m) return `0:${m[1].padStart(4, '0')}`;
+      }
+      for (const c of group) {
+        const m = c.sectionLabel?.trim().match(/^(\d+)/);
+        if (m) return `0:${m[1].padStart(4, '0')}`;
+      }
+      const grp = group.find((c) => c.group);
+      if (grp) return `0:${grp.group}`;
+      const sec = group.find((c) => c.sectionLabel);
+      if (sec) return `0:${sec.sectionLabel}`;
       const actuators = group
         .filter((c) => ACTUATOR_TYPES.has(c.type))
         .sort((a, b) => naturalCompare(a.label || a.id, b.label || b.id));

@@ -176,6 +176,84 @@ function main(): void {
             `${e.catalogType}: sizeMm ${e.sizeMm.width}x${e.sizeMm.height} !== ${extracted.widthMm}x${extracted.heightMm} in ${e.symSource}`,
           );
         }
+
+        // Exact gate coordinate, order & connClass parity + verbatim BEGINSYM parity
+        const dec = decodeCtContainer(fs.readFileSync(fullSymPath), e.symSource);
+        const lines = dec.ctBody.split('\n');
+        const objs: Array<{ idx: number; cls: string; x1: number; y1: number; x2: number; y2: number; props: string[] }> = [];
+        const gateLinks: Array<{ gn: number; pid: number; cid: number }> = [];
+        let curObj: (typeof objs)[number] | null = null;
+        for (const ln of lines) {
+          const om = ln.match(/^([A-Za-z_][A-Za-z0-9_]*)\s+O(\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)/);
+          if (om) {
+            curObj = { idx: objs.length, cls: om[1], x1: Number(om[3]), y1: Number(om[4]), x2: Number(om[5]), y2: Number(om[6]), props: [] };
+            objs.push(curObj);
+            continue;
+          }
+          const gm = ln.match(/^gate(\d+)\s+#\s+(\d+)\s+(\d+)/);
+          if (gm) {
+            curObj = null;
+            gateLinks.push({ gn: Number(gm[1]), pid: Number(gm[2]), cid: Number(gm[3]) });
+            continue;
+          }
+          if (curObj && ln.startsWith(' ')) curObj.props.push(ln);
+        }
+        const hostObj = objs.find((o) => o.cls === e.fluidsimClass);
+        const isValveCls = ['WV_2', 'WV_3', 'WV_4', 'WV_5'].includes(e.fluidsimClass);
+        if (hostObj) {
+          const hostGates = gateLinks.filter((g) => g.pid === hostObj.idx);
+          for (const rg of e.gates) {
+            if (isValveCls && rg.role === 'pilot') continue;
+            if (!hostGates.some((g) => g.gn === rg.gateIndex)) {
+              if (e.nativeSymGateCount !== undefined && rg.gateIndex > e.nativeSymGateCount) continue;
+              issues.push(`${e.catalogType}: missing gate${rg.gateIndex} (port=${rg.portName}) in ${e.symSource}`);
+              continue;
+            }
+            const hg = hostGates.find((g) => g.gn === rg.gateIndex)!;
+            const child = objs[hg.cid];
+            if (!child) continue;
+            if (child.cls !== rg.connClass) {
+              issues.push(`${e.catalogType}: gate${rg.gateIndex} connClass ${rg.connClass} !== ${child.cls} in ${e.symSource}`);
+            }
+            const dx = Math.round((((child.x1 + child.x2) / 2 - hostObj.x1) / FS_UNIT_PER_MM) * 100) / 100;
+            const dy = Math.round((((child.y1 + child.y2) / 2 - hostObj.y1) / FS_UNIT_PER_MM) * 100) / 100;
+            if (Math.abs(rg.offsetMm.x - dx) > 0.15 || Math.abs(rg.offsetMm.y - dy) > 0.15) {
+              issues.push(
+                `${e.catalogType}: gate${rg.gateIndex} (port=${rg.portName}) offset (${rg.offsetMm.x},${rg.offsetMm.y}) !== (${dx},${dy}) in ${e.symSource}`,
+              );
+            }
+          }
+
+          if (!isValveCls && e.usesDxfSym) {
+            const symMap = new Map<number, string[]>();
+            let inSym = false;
+            let curSym = -1;
+            for (const rawLn of dec.trailerText.split(/\r?\n/)) {
+              const t = rawLn.trim();
+              if (t === 'BEGINSYM') { inSym = true; continue; }
+              if (t === 'ENDSYM') { inSym = false; curSym = -1; continue; }
+              if (!inSym || !t) continue;
+              const sm = t.match(/^SYM\s+(\d+)$/);
+              if (sm) { curSym = Number(sm[1]); symMap.set(curSym, []); continue; }
+              if (curSym >= 0) symMap.get(curSym)!.push(t);
+            }
+            const joined = hostObj.props.join('\n');
+            const m1 = joined.match(/S dxf_prim_list V (\d+)/);
+            const m2 = joined.match(/S dxf_prim_list2 V (\d+)/);
+            const off1 = m1 ? (symMap.get(Number(m1[1])) ?? []) : [];
+            const off2 = m2 ? (symMap.get(Number(m2[1])) ?? []) : [];
+            if (!e.nativeSymLines1 || e.nativeSymLines1.length !== off1.length) {
+              issues.push(
+                `${e.catalogType}: nativeSymLines1 count ${e.nativeSymLines1?.length ?? 0} !== ${off1.length} in ${e.symSource}`,
+              );
+            }
+            if (e.usesDxfSym2 && (!e.nativeSymLines2 || e.nativeSymLines2.length !== off2.length)) {
+              issues.push(
+                `${e.catalogType}: nativeSymLines2 count ${e.nativeSymLines2?.length ?? 0} !== ${off2.length} in ${e.symSource}`,
+              );
+            }
+          }
+        }
       }
     }
   }

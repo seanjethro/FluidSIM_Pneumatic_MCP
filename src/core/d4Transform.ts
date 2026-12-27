@@ -328,3 +328,47 @@ export function encodeSymPrimitivesToFluidSimLines(
   }
   return lines;
 }
+
+/**
+ * Scales verbatim FluidSIM 4.5 BEGINSYM lines (opcodes 1..7) from canonical
+ * 3072 units/mm to `unitPerMm`. Preserves colors, styles, widths, arc angles,
+ * and opcode-7 text payloads untouched.
+ */
+export function scaleFluidSimSymLines(
+  lines: readonly string[],
+  unitPerMm = FS_UNIT_PER_MM,
+): string[] {
+  if (unitPerMm === FS_UNIT_PER_MM) {
+    return [...lines];
+  }
+  const ratio = unitPerMm / FS_UNIT_PER_MM;
+  const sc = (tok: string): string => String(Math.round(Number(tok) * ratio));
+  const scR = (tok: string): string => String(Math.max(1, Math.round(Number(tok) * ratio)));
+
+  return lines.map((raw) => {
+    const trimmed = raw.trim();
+    const parts = trimmed.split(/\s+/);
+    const op = parts[0];
+    if (op === '1' && parts.length >= 5) {
+      return `1 ${sc(parts[1])} ${sc(parts[2])} ${sc(parts[3])} ${sc(parts[4])}`;
+    }
+    if (op === '2' && parts.length >= 8) {
+      return `2 ${sc(parts[1])} ${sc(parts[2])} ${sc(parts[3])} ${sc(parts[4])} ${parts.slice(5).join(' ')}`;
+    }
+    if ((op === '3' || op === '6') && parts.length >= 6) {
+      return `${op} ${sc(parts[1])} ${sc(parts[2])} ${scR(parts[3])} ${parts.slice(4).join(' ')}`;
+    }
+    if (op === '4' && parts.length >= 9) {
+      return `4 ${sc(parts[1])} ${sc(parts[2])} ${scR(parts[3])} ${parts.slice(4).join(' ')}`;
+    }
+    if (op === '5' && parts.length >= 10) {
+      const coords = parts.slice(1, 9).map(sc).join(' ');
+      return `5 ${coords} ${parts.slice(9).join(' ')}`;
+    }
+    if (op === '7' && parts.length >= 3) {
+      const rest = trimmed.replace(/^7\s+-?\d+\s+-?\d+/, '');
+      return `7 ${sc(parts[1])} ${sc(parts[2])}${rest}`;
+    }
+    return trimmed;
+  });
+}

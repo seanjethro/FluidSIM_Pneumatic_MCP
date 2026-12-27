@@ -19,6 +19,10 @@
 ```bash
 npm run verify
 ```
+> **Important:** `npm run verify` and `src/workflows/svgRenderer.ts` are **smoke checks only** — never proof of real FluidSIM-P 4.5 visual, dialog, or simulation accuracy. For any codec, valve, symbol, layout, or schematic change:
+> - Run `npx tsx scripts/extract-fluidsim-prototypes.ts --verify --sym-dir "C:\Program Files (x86)\Didactic\fl_sim_p4.en\sym"` to assert exact gate coordinates, gate order, and verbatim `BEGINSYM` primitive parity.
+> - Open the generated `.ct` in real `fl_sim_p.exe`, inspect `200%` zoomed crops of every branch/component against OEM references, spot-check `Configure Way Valve` dialogs, and execute real `F9` Play with zero warning popups.
+
 Individual checks:
 ```bash
 npm run typecheck

@@ -34,30 +34,30 @@ function buildFestoDistributionStationCircuit(): CircuitDocument {
       label: '-1V1',
       params: { initialState: 'right', nominalFlowLMin: 400 },
       leftActuation: { type: 'solenoid', label: '-1M1', manualOverride: true, internalPilot: true },
-      rightActuation: { type: 'pneumatic_spring', springReturn: true },
+      rightActuation: { type: 'pneumatic_spring' },
     },
     {
       id: 'TH_1V2',
       type: 'flow_control_one_way',
       label: '-1V2',
       rotationDeg: 180,
-      params: { openingPct: 50, freeFlowDirection: '1_to_2' },
+      params: { openingPct: 50, freeFlowDirection: '2_to_1' },
     },
     {
       id: 'TH_1V3',
       type: 'flow_control_one_way',
       label: '-1V3',
       rotationDeg: 180,
-      params: { openingPct: 50, freeFlowDirection: '1_to_2' },
+      params: { openingPct: 50, freeFlowDirection: '2_to_1' },
     },
     {
       id: 'CYL_1A1',
       type: 'cylinder_double_acting',
       label: '-1A1',
-      params: { strokeMm: 100, pistonDiameterMm: 20, rodDiameterMm: 8, externalLoadN: 0, cushioning: true, initialPositionMm: 0 },
+      params: { strokeMm: 80, pistonDiameterMm: 20, rodDiameterMm: 8, externalLoadN: 0, cushioning: true, initialPositionMm: 80 },
       distanceRule: [
         { label: '-1B1', positionMm: 0, toleranceMm: 2 },
-        { label: '-1B2', positionMm: 100, toleranceMm: 2 },
+        { label: '-1B2', positionMm: 80, toleranceMm: 2 },
       ],
     },
 
@@ -78,7 +78,7 @@ function buildFestoDistributionStationCircuit(): CircuitDocument {
       label: '-2M2',
       params: { normalState: 'NC', normallyOpen: false, nominalFlowLMin: 250 },
       leftActuation: { type: 'solenoid', label: '-2M2', manualOverride: true, internalPilot: true },
-      rightActuation: { type: 'pneumatic_spring', springReturn: true },
+      rightActuation: { type: 'pneumatic_spring' },
     },
     {
       id: 'VENT_2V1',
@@ -91,13 +91,14 @@ function buildFestoDistributionStationCircuit(): CircuitDocument {
       id: 'CHK_2V2',
       type: 'check_valve_spring',
       label: '-2V2',
+      rotationDeg: 180,
       params: { crackingPressureBar: 0.15 },
     },
     {
       id: 'THR_2V3',
-      type: 'throttle_valve',
+      type: 'flow_control_one_way',
       label: '-2V3',
-      params: { openingPct: 40 },
+      params: { openingPct: 50, freeFlowDirection: '1_to_2' },
     },
     { id: 'J_VAC_1', type: 'pneumatic_junction', params: {} },
     {
@@ -130,7 +131,7 @@ function buildFestoDistributionStationCircuit(): CircuitDocument {
       label: '-3M1',
       params: { normalState: 'NO', normallyOpen: true, nominalFlowLMin: 300 },
       leftActuation: { type: 'solenoid', label: '-3M1', manualOverride: true, internalPilot: true },
-      rightActuation: { type: 'pneumatic_spring', springReturn: true },
+      rightActuation: { type: 'pneumatic_spring' },
     },
     {
       id: 'V_3M2',
@@ -138,21 +139,21 @@ function buildFestoDistributionStationCircuit(): CircuitDocument {
       label: '-3M2',
       params: { normalState: 'NO', normallyOpen: true, nominalFlowLMin: 300 },
       leftActuation: { type: 'solenoid', label: '-3M2', manualOverride: true, internalPilot: true },
-      rightActuation: { type: 'pneumatic_spring', springReturn: true },
+      rightActuation: { type: 'pneumatic_spring' },
     },
     {
       id: 'TH_3V2',
       type: 'flow_control_one_way',
       label: '-3V2',
       rotationDeg: 180,
-      params: { openingPct: 60, freeFlowDirection: '1_to_2' },
+      params: { openingPct: 60, freeFlowDirection: '2_to_1' },
     },
     {
       id: 'TH_3V3',
       type: 'flow_control_one_way',
       label: '-3V3',
       rotationDeg: 180,
-      params: { openingPct: 60, freeFlowDirection: '1_to_2' },
+      params: { openingPct: 60, freeFlowDirection: '2_to_1' },
     },
     {
       id: 'SWIVEL_3A1',
@@ -174,14 +175,14 @@ function buildFestoDistributionStationCircuit(): CircuitDocument {
     { id: 'E4', from: { componentId: 'BUS_EXH', port: '1' }, to: { componentId: 'EX_MAIN', port: '1' }, domain: 'pneumatic' },
     { id: 'E5', from: { componentId: 'BUS_EXH', port: '8' }, to: { componentId: 'PLUG_EXH', port: '1' }, domain: 'pneumatic' },
 
-    // Branch 1: -1V1 -> -1V2/-1V3 -> -1A1
+    // Branch 1: -1V1 Port 2 -> -1V2 (rot=180: port 2 bottom, port 1 top) -> -1A1.A, Port 4 -> -1V3 -> -1A1.B
     { id: 'E10', from: { componentId: 'BUS_1', port: '2' }, to: { componentId: 'V_1V1', port: '1' }, domain: 'pneumatic' },
     { id: 'E11', from: { componentId: 'V_1V1', port: '3' }, to: { componentId: 'BUS_EXH', port: '2' }, domain: 'pneumatic' },
     { id: 'E12', from: { componentId: 'V_1V1', port: '5' }, to: { componentId: 'BUS_EXH', port: '3' }, domain: 'pneumatic' },
-    { id: 'E13', from: { componentId: 'V_1V1', port: '4' }, to: { componentId: 'TH_1V2', port: '1' }, domain: 'pneumatic' },
-    { id: 'E14', from: { componentId: 'TH_1V2', port: '2' }, to: { componentId: 'CYL_1A1', port: 'A' }, domain: 'pneumatic' },
-    { id: 'E15', from: { componentId: 'V_1V1', port: '2' }, to: { componentId: 'TH_1V3', port: '1' }, domain: 'pneumatic' },
-    { id: 'E16', from: { componentId: 'TH_1V3', port: '2' }, to: { componentId: 'CYL_1A1', port: 'B' }, domain: 'pneumatic' },
+    { id: 'E13', from: { componentId: 'V_1V1', port: '2' }, to: { componentId: 'TH_1V2', port: '2' }, domain: 'pneumatic' },
+    { id: 'E14', from: { componentId: 'TH_1V2', port: '1' }, to: { componentId: 'CYL_1A1', port: 'A' }, domain: 'pneumatic' },
+    { id: 'E15', from: { componentId: 'V_1V1', port: '4' }, to: { componentId: 'TH_1V3', port: '2' }, domain: 'pneumatic' },
+    { id: 'E16', from: { componentId: 'TH_1V3', port: '1' }, to: { componentId: 'CYL_1A1', port: 'B' }, domain: 'pneumatic' },
 
     // Branch 2: Vacuum (-2M1 -> -2V1 -> -2V2 <- J_VAC_1 <- -2V3 <- -2M2; J_VAC_1 -> -2Z1 -> J_VAC_2 -> -2B1 & -2A1)
     { id: 'E20', from: { componentId: 'BUS_1', port: '3' }, to: { componentId: 'V_2M1', port: '1' }, domain: 'pneumatic' },
@@ -197,15 +198,15 @@ function buildFestoDistributionStationCircuit(): CircuitDocument {
     { id: 'E30', from: { componentId: 'J_VAC_2', port: '2' }, to: { componentId: 'PSW_2B1', port: 'P1' }, domain: 'pneumatic' },
     { id: 'E31', from: { componentId: 'J_VAC_2', port: '3' }, to: { componentId: 'CUP_2A1', port: '1v' }, domain: 'pneumatic' },
 
-    // Branch 3: Swivel drive (-3M1 / -3M2 NO 3/2 valves -> -3V2 / -3V3 -> -3A1)
+    // Branch 3: Swivel drive (-3M1 / -3M2 NO 3/2 valves -> -3V2 / -3V3 (rot=180: port 2 bottom, port 1 top) -> -3A1)
     { id: 'E40', from: { componentId: 'BUS_1', port: '5' }, to: { componentId: 'V_3M1', port: '1' }, domain: 'pneumatic' },
     { id: 'E41', from: { componentId: 'BUS_1', port: '6' }, to: { componentId: 'V_3M2', port: '1' }, domain: 'pneumatic' },
     { id: 'E42', from: { componentId: 'V_3M1', port: '3' }, to: { componentId: 'BUS_EXH', port: '4' }, domain: 'pneumatic' },
     { id: 'E43', from: { componentId: 'V_3M2', port: '3' }, to: { componentId: 'BUS_EXH', port: '5' }, domain: 'pneumatic' },
-    { id: 'E44', from: { componentId: 'V_3M1', port: '2' }, to: { componentId: 'TH_3V2', port: '1' }, domain: 'pneumatic' },
-    { id: 'E45', from: { componentId: 'TH_3V2', port: '2' }, to: { componentId: 'SWIVEL_3A1', port: 'A' }, domain: 'pneumatic' },
-    { id: 'E46', from: { componentId: 'V_3M2', port: '2' }, to: { componentId: 'TH_3V3', port: '1' }, domain: 'pneumatic' },
-    { id: 'E47', from: { componentId: 'TH_3V3', port: '2' }, to: { componentId: 'SWIVEL_3A1', port: 'B' }, domain: 'pneumatic' },
+    { id: 'E44', from: { componentId: 'V_3M1', port: '2' }, to: { componentId: 'TH_3V2', port: '2' }, domain: 'pneumatic' },
+    { id: 'E45', from: { componentId: 'TH_3V2', port: '1' }, to: { componentId: 'SWIVEL_3A1', port: 'A' }, domain: 'pneumatic' },
+    { id: 'E46', from: { componentId: 'V_3M2', port: '2' }, to: { componentId: 'TH_3V3', port: '2' }, domain: 'pneumatic' },
+    { id: 'E47', from: { componentId: 'TH_3V3', port: '1' }, to: { componentId: 'SWIVEL_3A1', port: 'B' }, domain: 'pneumatic' },
   ];
 
   return autoLayoutCircuit({
@@ -297,8 +298,23 @@ test('Festo MPS-C Distributing Station passes static validation (0 errors, 0 war
   const refs = [...decoded.ctBody.matchAll(/^ S dxf_prim_list\d* V (\d+)$/gm)].map(m => m[1]);
   assert.equal(new Set(refs).size, refs.length, 'Each native symbol needs its own primitive list');
   const ends = ast.objects.filter(o => getScalarProp(o.props, '_MCP_MANIFOLD_END'));
-  assert.equal(ends.length, 4);
-  assert.ok(ends.every(o => getScalarProp(o.props, 'closed') === 'T' && getScalarProp(o.props, 'ex_type') === 'EX1'));
+  assert.equal(ends.length, 0, 'Folded manifold ends should not emit redundant _MCP_MANIFOLD_END slices');
+  const ptriTerminators = ast.objects.filter(
+    o =>
+      o.cls === 'PTriconnection' &&
+      ast.gates
+        .filter(g => g.parentId === o.idx)
+        .some(g => {
+          const go = ast.objects[g.childId];
+          return Boolean(go?.props.some(p => p.includes('S closed B T') || /ex_type S EX[13]/.test(p)));
+        }),
+  );
+  assert.equal(ptriTerminators.length, 0, 'PTriconnection slices must not carry EX1/EX3/closed terminators (crashes FluidSIM 4.5)');
+  const valveExhPorts = ast.objects.filter(
+    o => o.cls === 'PConnection' && getScalarProp(o.props, '_MCP_EXH_BUS_PORT') === 'BUS_EXH',
+  );
+  assert.equal(valveExhPorts.length, 4, 'Expected 4 valve exhaust ports carrying native EX3 silencers from BUS_EXH');
+  assert.ok(valveExhPorts.every(o => getScalarProp(o.props, 'ex_type') === 'EX3'));
   for (const o of ast.objects) {
     if (o.cls === 'PSW1') assert.equal(ast.gates.filter(g => g.parentId === o.idx).length, 1);
     if (o.cls.startsWith('WV_')) assert.equal(getScalarProp(o.props, 'label'), undefined);
@@ -343,10 +359,10 @@ test('Festo MPS-C Distributing Station passes static validation (0 errors, 0 war
   }
   assert.ok(decoded.ctBody.includes('SWITCHED_POS_R S (2\tC3P)'), 'Expected native FluidSIM 4.5 NO WV_3 SWITCHED_POS_R');
 
-  // Verify exhaust silencers (EX_MAIN, EX_2V1) are embedded as EX3 / PAV1 port 3, never emitted as PSW1
+  // Verify exhaust silencers (EX_MAIN/BUS_EXH, EX_2V1) are embedded as EX3 / PAV1 port 3, never emitted as PSW1
   const psw1Matches = decoded.ctBody.match(/^PSW1 /gm) ?? [];
   assert.equal(psw1Matches.length, 1, `Expected exactly 1 PSW1 (PSW_2B1), found ${psw1Matches.length}`);
-  assert.ok(decoded.ctBody.includes('_MCP_EXH_ID S EX_MAIN'), 'Expected EX_MAIN embedded on parent port');
+  assert.ok(decoded.ctBody.includes('_MCP_EXH_BUS_PORT S BUS_EXH'), 'Expected BUS_EXH folded as native EX3 on valve exhaust ports');
   assert.ok(decoded.ctBody.includes('_MCP_EXH_3_ID S EX_2V1'), 'Expected EX_2V1 embedded on PAV1 port 3');
   assert.ok(decoded.ctBody.includes('ex_type S EX3'), 'Expected EX3 exhaust silencer port attribute');
 
@@ -424,6 +440,11 @@ test('Festo MPS-C Distributing Station passes static validation (0 errors, 0 war
   assert.equal(reparsed.components.find((c) => c.id === 'V_3M1')?.params.normallyOpen, true);
   assert.equal(reparsed.components.find((c) => c.id === 'V_1V1')?.leftActuation?.manualOverride, true);
   assert.equal(reparsed.components.find((c) => c.id === 'V_1V1')?.rightActuation?.type, 'pneumatic_spring');
+  assert.equal(reparsed.components.find((c) => c.id === 'V_1V1')?.rightActuation?.springReturn, undefined);
+  assert.equal(reparsed.components.find((c) => c.id === 'V_2M1')?.rightActuation?.springReturn, true);
+  assert.equal(reparsed.components.find((c) => c.id === 'V_2M2')?.rightActuation?.springReturn, undefined);
+  assert.equal(reparsed.components.find((c) => c.id === 'V_3M1')?.rightActuation?.springReturn, undefined);
+  assert.equal(reparsed.components.find((c) => c.id === 'V_3M2')?.rightActuation?.springReturn, undefined);
 
   const valReparsed = validateCircuitStatic(reparsed);
   assert.equal(valReparsed.valid, true, JSON.stringify(valReparsed.findings));

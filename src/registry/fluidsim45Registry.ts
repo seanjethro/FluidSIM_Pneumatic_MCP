@@ -20,6 +20,7 @@ import type {
 } from '../core/catalog';
 import { FS_UNIT_PER_MM, type SymPrimitive } from '../core/d4Transform';
 import { createNullProtoRecord, hasOwn } from '../core/safeMap';
+import { NATIVE_DXF_SYMBOLS } from './nativeDxfSymbols';
 
 export interface PrototypeGateDef {
   /** 1-based FluidSIM gate index (gate1, gate2, ...). */
@@ -52,6 +53,8 @@ export interface FluidSim45Prototype {
   defaultSolverProps: readonly string[];
   symPrimitives: readonly SymPrimitive[];
   symPrimitives2?: readonly SymPrimitive[];
+  nativeSymLines1?: readonly string[];
+  nativeSymLines2?: readonly string[];
 }
 
 export interface RegistryComponentEntry extends FluidSim45Prototype {
@@ -825,7 +828,10 @@ const REGISTRY_ENTRIES: readonly RegistryComponentEntry[] = [
     sizeMm: { width: 14, height: 5 },
     gdiFlags: 6940243,
     usesDxfSym: true,
-    gates: twoPortInlineGates(14, 5),
+    gates: [
+      { gateIndex: 1, portName: '1', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 0, y: 2.83 }, normal: 'W' },
+      { gateIndex: 2, portName: '2', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 14, y: 2.83 }, normal: 'E' },
+    ],
     defaultSolverProps: [
       ' S LEVEL_FEST B T',
       ' S LEVEL F 50',
@@ -916,8 +922,8 @@ const REGISTRY_ENTRIES: readonly RegistryComponentEntry[] = [
     usesDxfSym: true,
     usesDxfSym2: true,
     gates: [
-      { gateIndex: 1, portName: '1', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 1.41, y: 8 }, normal: 'S' },
-      { gateIndex: 2, portName: '2', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 1.41, y: 0 }, normal: 'N' },
+      { gateIndex: 1, portName: '2', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 1.41, y: 0 }, normal: 'N' },
+      { gateIndex: 2, portName: '1', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 1.41, y: 8 }, normal: 'S' },
     ],
     defaultSolverProps: [' S NN_FLOW_FEST B T', ' S NN_FLOW F 108'],
     symPrimitives: [
@@ -949,8 +955,8 @@ const REGISTRY_ENTRIES: readonly RegistryComponentEntry[] = [
     usesDxfSym: true,
     usesDxfSym2: true,
     gates: [
-      { gateIndex: 1, portName: '1', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 1.41, y: 8 }, normal: 'S' },
-      { gateIndex: 2, portName: '2', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 1.41, y: 0 }, normal: 'N' },
+      { gateIndex: 1, portName: '2', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 1.41, y: 0 }, normal: 'N' },
+      { gateIndex: 2, portName: '1', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 1.41, y: 8 }, normal: 'S' },
     ],
     defaultSolverProps: [' S NN_FLOW_FEST B T', ' S NN_FLOW F 108', ' S P_V_FEST B T', ' S P_V F 1'],
     symPrimitives: [
@@ -985,8 +991,8 @@ const REGISTRY_ENTRIES: readonly RegistryComponentEntry[] = [
     usesDxfSym: true,
     usesDxfSym2: true,
     gates: [
-      { gateIndex: 1, portName: '1', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 4, y: 16 }, normal: 'S' },
-      { gateIndex: 2, portName: '2', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 4, y: 0 }, normal: 'N' },
+      { gateIndex: 1, portName: '2', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 4, y: 0 }, normal: 'N' },
+      { gateIndex: 2, portName: '1', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 4, y: 16 }, normal: 'S' },
       { gateIndex: 3, portName: '12', connClass: 'PConnection', domain: 'pneumatic', role: 'pilot', required: false, offsetMm: { x: 8, y: 16 }, normal: 'S' },
     ],
     defaultSolverProps: [' S NN_FLOW_FEST B T', ' S NN_FLOW F 108', ' S P_V_FEST B T', ' S P_V F 1'],
@@ -1491,7 +1497,10 @@ const REGISTRY_ENTRIES: readonly RegistryComponentEntry[] = [
     sizeMm: { width: 5, height: 10 },
     gdiFlags: 547848,
     usesDxfSym: false,
-    gates: twoPortElecGates('13', 'contact_in', '14', 'contact_out', 5, 10),
+    gates: [
+      { gateIndex: 1, portName: '13', connClass: 'EConnection', domain: 'electrical', role: 'contact_in', required: true, offsetMm: { x: 5, y: 0 }, normal: 'N' },
+      { gateIndex: 2, portName: '14', connClass: 'EConnection', domain: 'electrical', role: 'contact_out', required: true, offsetMm: { x: 5, y: 10 }, normal: 'S' },
+    ],
     defaultSolverProps: [],
     symPrimitives: [
       { kind: 'line', x1: 2.5, y1: 0, x2: 2.5, y2: 3 },
@@ -1516,7 +1525,10 @@ const REGISTRY_ENTRIES: readonly RegistryComponentEntry[] = [
     sizeMm: { width: 6.5, height: 10 },
     gdiFlags: 604168,
     usesDxfSym: false,
-    gates: twoPortElecGates('11', 'contact_in', '12', 'contact_out', 6.5, 10),
+    gates: [
+      { gateIndex: 1, portName: '11', connClass: 'EConnection', domain: 'electrical', role: 'contact_in', required: true, offsetMm: { x: 4, y: 0 }, normal: 'N' },
+      { gateIndex: 2, portName: '12', connClass: 'EConnection', domain: 'electrical', role: 'contact_out', required: true, offsetMm: { x: 4, y: 10 }, normal: 'S' },
+    ],
     defaultSolverProps: [],
     symPrimitives: [
       { kind: 'line', x1: 3.25, y1: 0, x2: 3.25, y2: 3 },
@@ -1542,7 +1554,10 @@ const REGISTRY_ENTRIES: readonly RegistryComponentEntry[] = [
     sizeMm: { width: 4, height: 10 },
     gdiFlags: 460808,
     usesDxfSym: false,
-    gates: twoPortElecGates('13', 'contact_in', '14', 'contact_out', 4, 10),
+    gates: [
+      { gateIndex: 1, portName: '13', connClass: 'EConnection', domain: 'electrical', role: 'contact_in', required: true, offsetMm: { x: 3.33, y: 0 }, normal: 'N' },
+      { gateIndex: 2, portName: '14', connClass: 'EConnection', domain: 'electrical', role: 'contact_out', required: true, offsetMm: { x: 3.33, y: 10 }, normal: 'S' },
+    ],
     defaultSolverProps: [' S SWITCH_TYPE I 1'],
     symPrimitives: [
       { kind: 'line', x1: 2, y1: 0, x2: 2, y2: 3 },
@@ -1565,7 +1580,10 @@ const REGISTRY_ENTRIES: readonly RegistryComponentEntry[] = [
     sizeMm: { width: 4, height: 10 },
     gdiFlags: 499208,
     usesDxfSym: false,
-    gates: twoPortElecGates('11', 'contact_in', '12', 'contact_out', 4, 10),
+    gates: [
+      { gateIndex: 1, portName: '11', connClass: 'EConnection', domain: 'electrical', role: 'contact_in', required: true, offsetMm: { x: 1.5, y: 0 }, normal: 'N' },
+      { gateIndex: 2, portName: '12', connClass: 'EConnection', domain: 'electrical', role: 'contact_out', required: true, offsetMm: { x: 1.5, y: 10 }, normal: 'S' },
+    ],
     defaultSolverProps: [' S SWITCH_TYPE I 1'],
     symPrimitives: [
       { kind: 'line', x1: 2, y1: 0, x2: 2, y2: 3 },
@@ -1641,7 +1659,10 @@ const REGISTRY_ENTRIES: readonly RegistryComponentEntry[] = [
     sizeMm: { width: 4, height: 10 },
     gdiFlags: 460808,
     usesDxfSym: false,
-    gates: twoPortElecGates('13', 'contact_in', '14', 'contact_out', 4, 10),
+    gates: [
+      { gateIndex: 1, portName: '13', connClass: 'EConnection', domain: 'electrical', role: 'contact_in', required: true, offsetMm: { x: 3.33, y: 0 }, normal: 'N' },
+      { gateIndex: 2, portName: '14', connClass: 'EConnection', domain: 'electrical', role: 'contact_out', required: true, offsetMm: { x: 3.33, y: 10 }, normal: 'S' },
+    ],
     defaultSolverProps: [' S SWITCH_TYPE I 0'],
     symPrimitives: [
       { kind: 'line', x1: 2, y1: 0, x2: 2, y2: 3 },
@@ -1664,7 +1685,10 @@ const REGISTRY_ENTRIES: readonly RegistryComponentEntry[] = [
     sizeMm: { width: 4, height: 10 },
     gdiFlags: 499208,
     usesDxfSym: false,
-    gates: twoPortElecGates('11', 'contact_in', '12', 'contact_out', 4, 10),
+    gates: [
+      { gateIndex: 1, portName: '11', connClass: 'EConnection', domain: 'electrical', role: 'contact_in', required: true, offsetMm: { x: 1.5, y: 0 }, normal: 'N' },
+      { gateIndex: 2, portName: '12', connClass: 'EConnection', domain: 'electrical', role: 'contact_out', required: true, offsetMm: { x: 1.5, y: 10 }, normal: 'S' },
+    ],
     defaultSolverProps: [' S SWITCH_TYPE I 0'],
     symPrimitives: [
       { kind: 'line', x1: 2, y1: 0, x2: 2, y2: 3 },
@@ -1690,9 +1714,9 @@ const REGISTRY_ENTRIES: readonly RegistryComponentEntry[] = [
     usesDxfSym2: true,
     nativeSymGateCount: 4,
     gates: [
-      { gateIndex: 1, portName: '11', connClass: 'EConnection', domain: 'electrical', role: 'contact_com', required: true, offsetMm: { x: 0.83, y: 2.25 }, normal: 'W' },
-      { gateIndex: 2, portName: '12', connClass: 'EConnection', domain: 'electrical', role: 'contact_nc', required: false, offsetMm: { x: 10.83, y: 1 }, normal: 'E' },
-      { gateIndex: 3, portName: '14', connClass: 'EConnection', domain: 'electrical', role: 'contact_no', required: false, offsetMm: { x: 10.83, y: 3.5 }, normal: 'E' },
+      { gateIndex: 1, portName: '11', connClass: 'EConnection', domain: 'electrical', role: 'contact_com', required: true, offsetMm: { x: 0.83, y: 1.67 }, normal: 'W' },
+      { gateIndex: 2, portName: '12', connClass: 'EConnection', domain: 'electrical', role: 'contact_nc', required: false, offsetMm: { x: 10.83, y: 1.67 }, normal: 'E' },
+      { gateIndex: 3, portName: '14', connClass: 'EConnection', domain: 'electrical', role: 'contact_no', required: false, offsetMm: { x: 0.83, y: 3.67 }, normal: 'W' },
     ],
     defaultSolverProps: [],
     symPrimitives: [
@@ -1719,7 +1743,10 @@ const REGISTRY_ENTRIES: readonly RegistryComponentEntry[] = [
     sizeMm: { width: 12, height: 10 },
     gdiFlags: 634888,
     usesDxfSym: false,
-    gates: twoPortElecGates('A1', 'coil_in', 'A2', 'coil_out', 12, 10),
+    gates: [
+      { gateIndex: 1, portName: 'A1', connClass: 'EConnection', domain: 'electrical', role: 'coil_in', required: true, offsetMm: { x: 8, y: 0 }, normal: 'N' },
+      { gateIndex: 2, portName: 'A2', connClass: 'EConnection', domain: 'electrical', role: 'coil_out', required: true, offsetMm: { x: 8, y: 10 }, normal: 'S' },
+    ],
     defaultSolverProps: [' S DELAY_TIME_FEST B T', ' S DELAY_TIME F 5'],
     symPrimitives: [
       { kind: 'rect', x1: 1, y1: 2.5, x2: 11, y2: 7.5 },
@@ -1776,8 +1803,8 @@ const REGISTRY_ENTRIES: readonly RegistryComponentEntry[] = [
     gdiFlags: 583688,
     usesDxfSym: false,
     gates: [
-      { gateIndex: 1, portName: 'A1', connClass: 'EConnection', domain: 'electrical', role: 'coil_in', required: true, offsetMm: { x: 4, y: 0 }, normal: 'N' },
-      { gateIndex: 2, portName: 'A2', connClass: 'EConnection', domain: 'electrical', role: 'coil_out', required: true, offsetMm: { x: 4, y: 10 }, normal: 'S' },
+      { gateIndex: 1, portName: 'A1', connClass: 'EConnection', domain: 'electrical', role: 'coil_in', required: true, offsetMm: { x: 6, y: 0 }, normal: 'N' },
+      { gateIndex: 2, portName: 'A2', connClass: 'EConnection', domain: 'electrical', role: 'coil_out', required: true, offsetMm: { x: 6, y: 10 }, normal: 'S' },
       { gateIndex: 3, portName: 'R1', connClass: 'EConnection', domain: 'electrical', role: 'coil_in', required: false, offsetMm: { x: 10, y: 0 }, normal: 'N' },
       { gateIndex: 4, portName: 'R2', connClass: 'EConnection', domain: 'electrical', role: 'coil_out', required: false, offsetMm: { x: 10, y: 10 }, normal: 'S' },
     ],
@@ -1807,7 +1834,10 @@ const REGISTRY_ENTRIES: readonly RegistryComponentEntry[] = [
     sizeMm: { width: 13, height: 10 },
     gdiFlags: 522248,
     usesDxfSym: false,
-    gates: twoPortElecGates('A1', 'coil_in', 'A2', 'coil_out', 13, 10),
+    gates: [
+      { gateIndex: 1, portName: 'A1', connClass: 'EConnection', domain: 'electrical', role: 'coil_in', required: true, offsetMm: { x: 4, y: 0 }, normal: 'N' },
+      { gateIndex: 2, portName: 'A2', connClass: 'EConnection', domain: 'electrical', role: 'coil_out', required: true, offsetMm: { x: 4, y: 10 }, normal: 'S' },
+    ],
     defaultSolverProps: [],
     symPrimitives: [
       { kind: 'rect', x1: 2.5, y1: 2.5, x2: 10.5, y2: 7.5 },
@@ -1865,8 +1895,16 @@ const REGISTRY_BY_TYPE: Record<string, RegistryComponentEntry> = createNullProto
 const PROTOTYPES_BY_TYPE: Record<string, FluidSim45Prototype> = createNullProtoRecord();
 
 for (const entry of REGISTRY_ENTRIES) {
-  REGISTRY_BY_TYPE[entry.catalogType] = entry;
-  PROTOTYPES_BY_TYPE[entry.catalogType] = entry;
+  const native = NATIVE_DXF_SYMBOLS[entry.catalogType];
+  const merged: RegistryComponentEntry = native
+    ? {
+        ...entry,
+        nativeSymLines1: native.sym1,
+        ...(native.sym2 ? { nativeSymLines2: native.sym2 } : {}),
+      }
+    : entry;
+  REGISTRY_BY_TYPE[entry.catalogType] = merged;
+  PROTOTYPES_BY_TYPE[entry.catalogType] = merged;
 }
 
 export const FLUIDSIM45_PROTOTYPES: Readonly<Record<string, FluidSim45Prototype>> = PROTOTYPES_BY_TYPE;

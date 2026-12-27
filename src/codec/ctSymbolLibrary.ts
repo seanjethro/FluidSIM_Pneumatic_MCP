@@ -7,6 +7,7 @@ import {
   encodeSymPrimitivesToFluidSimLines,
   FS_UNIT_PER_MM,
   mirrorToFlippedCode,
+  scaleFluidSimSymLines,
   transformPoint,
   type RectMm,
   type SymPrimitive,
@@ -68,7 +69,7 @@ export class CtSymbolAllocator {
     const body = lines.join('\n');
     // Native FluidSIM binds a primitive list to an individual instance.
     const idx = this.blocks.length;
-    this.blocks.push(`SYM ${idx}\n${body}`);
+    this.blocks.push(body.length > 0 ? `SYM ${idx}\n${body}` : `SYM ${idx}`);
     return idx;
   }
 
@@ -91,7 +92,17 @@ export class CtSymbolAllocator {
       return {};
     }
 
-    const prims1 = isDirectionalValveType(comp.type)
+    const isValve = isDirectionalValveType(comp.type);
+    if (!isValve && proto.nativeSymLines1 && proto.nativeSymLines1.length > 0) {
+      const dxf1 = this.registerLines(scaleFluidSimSymLines(proto.nativeSymLines1, unitPerMm));
+      let dxf2: number | undefined;
+      if (proto.usesDxfSym2 && Array.isArray(proto.nativeSymLines2)) {
+        dxf2 = this.registerLines(scaleFluidSimSymLines(proto.nativeSymLines2, unitPerMm));
+      }
+      return { dxf1, dxf2 };
+    }
+
+    const prims1 = isValve
       ? buildValveSymPrimitives(comp)
       : proto.symPrimitives;
 

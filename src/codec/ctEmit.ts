@@ -23,8 +23,9 @@ import {
 } from '../core/d4Transform';
 import { normalizeCircuitTopology } from '../ir/lowerTopology';
 import { autoLayoutCircuit } from '../layout/layoutRouter';
-import { symbolPort, symbolRotation } from '../routing/schematicGeometry';
+import { symbolPort, symbolRotation, symbolSize } from '../routing/schematicGeometry';
 import { getFluidSim45Prototype } from '../registry/fluidsim45Registry';
+import { computeValveGeometry } from '../registry/valveGeometry';
 import { placeSchematicLabels, type LabelableSymbol, type WireSegmentMm } from '../routing/labelPlacer';
 import {
   getFluidSimPrintableBounds,
@@ -253,14 +254,14 @@ function buildComponentSolverProps(comp: ComponentNode): string[] {
         ' S A_R_LEFT_FEST B T',
         ' S A_R_LEFT F -1',
         ' S piston_FEST B T',
-        ` S piston S ${isSingle ? 'CP' : 'CP_CA'}`,
+        ` S piston S ${isSingle ? 'CP' : isRodless ? 'CP_0M' : 'CP_CA'}`,
         ' F piston x_pos I 0',
-        ' F piston y_pos I -8',
-        ' F piston stroke I 38',
-        ' F piston length I 74',
-        ' F piston f_offset_x I 7',
-        ' F piston f_offset_y I -3',
-        ' F piston only_top_rule B FALSE',
+        ` F piston y_pos I ${isSingle ? 0 : -8}`,
+        ` F piston stroke I ${isRodless ? 44 : 38}`,
+        ` F piston length I ${isRodless ? 0 : 74}`,
+        ` F piston f_offset_x I ${isRodless ? -40 : 7}`,
+        ` F piston f_offset_y I ${isRodless ? -19 : -3}`,
+        ` F piston only_top_rule B ${isRodless ? 'TRUE' : 'FALSE'}`,
         ' F piston both_sides_rule B FALSE',
         ' S F_FEST B T',
         ` S F F ${extLoad}`,
@@ -300,6 +301,18 @@ function buildComponentSolverProps(comp: ComponentNode): string[] {
       props.push(
         ' S ALPHA_FEST B T',
         ` S ALPHA F ${alpha}`,
+        ' S S_RESET_FEST B T',
+        ` S S_RESET F ${initDeg}`,
+        ' S S_FEST B T',
+        ` S S F ${initDeg}`,
+        ' S V_S_FEST B T',
+        ' S V_S F 0.1',
+        ' S FF_FEST B T',
+        ' S FF F 0.1',
+        ' S M_EXT_FEST B T',
+        ` S M_EXT F ${loadNm}`,
+        ' S MOI_FEST B T',
+        ' S MOI F 0.0001',
         ` S _MCP_INIT_DEG F ${initDeg}`,
         ` S _MCP_TORQUE F ${torque}`,
         ` S _MCP_LOAD_NM F ${loadNm}`,
@@ -398,18 +411,18 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
   const sheetHeightMm = laidOut.metadata.sheetHeightMm || 210;
   const printable = getFluidSimPrintableBounds(sheetWidthMm, sheetHeightMm);
 
-  let maxDocXMm = sheetWidthMm;
-  let maxDocYMm = sheetHeightMm;
+  let maxDocXMm = 0;
+  let maxDocYMm = 0;
   let minCompYMm = Number.POSITIVE_INFINITY;
   for (const c of laidOut.components) {
     if (!c.layout) continue;
     minCompYMm = Math.min(minCompYMm, c.layout.y);
-    const proto = getFluidSim45Prototype(c.type);
+    const sz = symbolSize(c);
     const rot = symbolRotation(c);
     const flip = mirrorToFlippedCode(c.mirror ?? c.layout.mirror, c.flipped ?? c.layout.flipped);
-    const box = transformBox(proto?.sizeMm.width ?? 20, proto?.sizeMm.height ?? 12, rot, flip);
-    maxDocXMm = Math.max(maxDocXMm, c.layout.x + box.w + 18);
-    maxDocYMm = Math.max(maxDocYMm, c.layout.y + box.h + 18);
+    const box = transformBox(sz.width, sz.height, rot, flip);
+    maxDocXMm = Math.max(maxDocXMm, c.layout.x + box.w);
+    maxDocYMm = Math.max(maxDocYMm, c.layout.y + box.h);
   }
   const hasSectionHeaders = laidOut.components.some((c) => Boolean(c.sectionLabel));
   const yShiftMm = Number.isFinite(minCompYMm)
@@ -420,13 +433,20 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
 
   const availW = printable.maxX - printable.minX - 24 * 1024;
   const availH = printable.maxY - printable.minY - 24 * 1024;
-  const scaleX = availW / Math.max(220, maxDocXMm);
-  const scaleY = availH / Math.max(120, Math.max(80, maxDocYMm - yShiftMm));
-  const unitPerMm = Math.max(1280, Math.min(FS_UNIT_PER_MM, Math.floor(Math.min(scaleX, scaleY) / 64) * 64));
+  const needsDownscale =
+    sheetWidthMm > 425 ||
+    sheetHeightMm > 305 ||
+    maxDocXMm > 405 ||
+    maxDocYMm > 280;
+  const scaleX = availW / Math.max(220, maxDocXMm + 18);
+  const scaleY = availH / Math.max(120, Math.max(80, maxDocYMm + 18 - yShiftMm));
+  const unitPerMm = needsDownscale
+    ? Math.max(1280, Math.min(FS_UNIT_PER_MM, Math.floor(Math.min(scaleX, scaleY) / 64) * 64))
+    : FS_UNIT_PER_MM;
 
   const titleTextStr = sanitizeCtTextScalar(laidOut.metadata.title || 'FluidSIM Circuit') || 'FluidSIM Circuit';
   const titleX1 = printable.minX + 6 * 1024;
-  const titleY1 = 8 * 1024;
+  const titleY1 = 12 * 1024;
   const titleW = Math.min(Math.max(40, titleTextStr.length * 4 + 12) * 1024, printable.maxX - titleX1 - 8 * 1024);
   const titleY2 = titleY1 + 12 * 1024;
 
@@ -442,7 +462,7 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
   // 3. Identify single-port standalone exhaust_silencer / blind_plug nodes wired to a single host port -> embed inline
   const embeddedExhByHostPort = new Map<
     string,
-    { exhId: string; edgeId: string; exType: 'EX3' | 'EX1'; closed: boolean; label?: string }
+    { exhId: string; edgeId: string; exType: 'EX3' | 'EX1'; closed: boolean; label?: string; fromExhManifold?: string }
   >();
   const collapsedCompIds = new Set<string>();
   const collapsedEdgeIds = new Set<string>();
@@ -475,6 +495,92 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
     });
     collapsedCompIds.add(c.id);
     collapsedEdgeIds.add(edge.id);
+  }
+
+  // 3b. Collapse exhaust pneumatic_manifold rails onto direct native EX3 silencers on each valve port.
+  // FluidSIM 4.5 (0/544 official PTriconnections carry EX1/EX3/closed) deadlocks/crashes (0xc0000005)
+  // when chained PTriconnections have unwired end gates.
+  interface CollapsedExhManifoldMeta {
+    id: string;
+    label?: string;
+    group?: string;
+    sectionLabel?: string;
+    params: Record<string, number | string | boolean>;
+    layout?: { x: number; y: number; tapOffsetsMm?: Record<string, number> };
+    embeddedTerms: Array<{ port: string; exhId: string; edgeId: string; exType: 'EX3' | 'EX1'; closed: boolean; label?: string }>;
+    peerEdges: Array<{ edgeId: string; manifoldPort: string; peerCompId: string; peerPort: string; fromManifold: boolean }>;
+  }
+  const collapsedExhManifolds: CollapsedExhManifoldMeta[] = [];
+  for (const c of laidOut.components) {
+    if (c.type !== 'pneumatic_manifold') continue;
+    const role = String(c.params.busRole ?? '').toLowerCase();
+    const embKeys = Array.from(embeddedExhByHostPort.keys()).filter((k) => k.startsWith(`${c.id}::`));
+    const embEntries = embKeys.map((k) => ({ port: k.slice(c.id.length + 2), meta: embeddedExhByHostPort.get(k)! }));
+    const incActive = (edgesByComp.get(c.id) ?? []).filter((e) => !collapsedEdgeIds.has(e.id));
+    const peersAreNonSupply = incActive.every((e) => {
+      const peerId = e.from.componentId === c.id ? e.to.componentId : e.from.componentId;
+      const peer = laidOut.components.find((x) => x.id === peerId);
+      return Boolean(
+        peer &&
+          peer.type !== 'air_source' &&
+          peer.type !== 'air_service_unit' &&
+          peer.type !== 'pressure_regulator',
+      );
+    });
+    const isExhaustManifold =
+      role === 'exhaust' || (embEntries.some((en) => !en.meta.closed) && peersAreNonSupply && incActive.length > 0);
+    if (!isExhaustManifold) continue;
+
+    const peerEdges: CollapsedExhManifoldMeta['peerEdges'] = [];
+    for (const e of incActive) {
+      const fromManifold = e.from.componentId === c.id;
+      const manifoldPort = fromManifold ? e.from.port : e.to.port;
+      const peerEp = fromManifold ? e.to : e.from;
+      const hostKey = `${peerEp.componentId}::${peerEp.port}`;
+      if (!embeddedExhByHostPort.has(hostKey)) {
+        embeddedExhByHostPort.set(hostKey, {
+          exhId: `${c.id}_EX_${peerEp.componentId}_${peerEp.port}`,
+          edgeId: e.id,
+          exType: 'EX3',
+          closed: false,
+          fromExhManifold: c.id,
+        });
+      }
+      collapsedEdgeIds.add(e.id);
+      peerEdges.push({
+        edgeId: e.id,
+        manifoldPort,
+        peerCompId: peerEp.componentId,
+        peerPort: peerEp.port,
+        fromManifold,
+      });
+    }
+    collapsedCompIds.add(c.id);
+    collapsedExhManifolds.push({
+      id: c.id,
+      ...(c.label ? { label: c.label } : {}),
+      ...(c.group ? { group: c.group } : {}),
+      ...(c.sectionLabel ? { sectionLabel: c.sectionLabel } : {}),
+      params: { ...c.params },
+      ...(c.layout
+        ? {
+            layout: {
+              x: c.layout.x,
+              y: c.layout.y,
+              ...(c.layout.tapOffsetsMm ? { tapOffsetsMm: { ...c.layout.tapOffsetsMm } } : {}),
+            },
+          }
+        : {}),
+      embeddedTerms: embEntries.map((en) => ({
+        port: en.port,
+        exhId: en.meta.exhId,
+        edgeId: en.meta.edgeId,
+        exType: en.meta.exType,
+        closed: en.meta.closed,
+        ...(en.meta.label ? { label: en.meta.label } : {}),
+      })),
+      peerEdges,
+    });
   }
 
   const emittedObjects: EmittedCtObj[] = [];
@@ -540,6 +646,9 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
       ...(laidOut.metadata.allowExternalElectricalSheet !== undefined
         ? [` S _MCP_ALLOW_EXT_ELEC B ${laidOut.metadata.allowExternalElectricalSheet ? 'T' : 'F'}`]
         : []),
+      ...(collapsedExhManifolds.length > 0
+        ? [` S _MCP_EXH_MANIFOLDS_B64 S ${Buffer.from(JSON.stringify(collapsedExhManifolds), 'utf8').toString('base64')}`]
+        : []),
     ],
   });
 
@@ -565,12 +674,10 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
 
   for (const comp of laidOut.components) {
     if (collapsedCompIds.has(comp.id)) continue;
-    const proto = getFluidSim45Prototype(comp.type);
-    const baseW = proto?.sizeMm.width ?? 20;
-    const baseH = proto?.sizeMm.height ?? 12;
-    const rot = normalizeRotationDeg(comp.rotationDeg ?? comp.layout?.rotationDeg);
+    const sz = symbolSize(comp);
+    const symRot = symbolRotation(comp);
     const flip = mirrorToFlippedCode(comp.mirror ?? comp.layout?.mirror, comp.flipped ?? comp.layout?.flipped);
-    const tBox = transformBox(baseW, baseH, symbolRotation(comp), flip);
+    const tBox = transformBox(sz.width, sz.height, symRot, flip);
     const lxMm = comp.layout?.x ?? 20;
     const lyMm = comp.layout?.y ?? 40;
     const x1 = mmToRawX(lxMm);
@@ -597,11 +704,13 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
   for (const comp of laidOut.components) {
     if (collapsedCompIds.has(comp.id)) continue;
     const proto = getFluidSim45Prototype(comp.type);
-    const baseW = proto?.sizeMm.width ?? 20;
-    const baseH = proto?.sizeMm.height ?? 12;
+    const sz = symbolSize(comp);
+    const baseW = sz.width;
+    const baseH = sz.height;
     const rot = normalizeRotationDeg(comp.rotationDeg ?? comp.layout?.rotationDeg);
+    const symRot = symbolRotation(comp);
     const flip = mirrorToFlippedCode(comp.mirror ?? comp.layout?.mirror, comp.flipped ?? comp.layout?.flipped);
-    const tBox = transformBox(baseW, baseH, symbolRotation(comp), flip);
+    const tBox = transformBox(baseW, baseH, symRot, flip);
     const lxMm = comp.layout?.x ?? 20;
     const lyMm = comp.layout?.y ?? 40;
     const x1 = mmToRawX(lxMm);
@@ -617,18 +726,84 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
       ...(comp.group ? [` S _MCP_GROUP S ${sanitizeCtTextScalar(comp.group)}`] : []),
     ];
 
-    // Special Case A: Pneumatic Manifold -> chain of 3-gate PTriconnection slices
+    // Special Case A: Pneumatic Manifold -> all-3-wired PTriconnection slices (g1=W, g2=E, g3=N)
     if (comp.type === 'pneumatic_manifold') {
       const embeddedManifoldPorts = Array.from(embeddedExhByHostPort.keys())
         .filter((k) => k.startsWith(`${comp.id}::`))
         .map((k) => k.slice(comp.id.length + 2));
-      const wiredPorts = Array.from(
-        new Set([...(wiredPortsByComp.get(comp.id) ?? []), ...embeddedManifoldPorts]),
+      const directWiredPorts = wiredPortsByComp.get(comp.id) ?? new Set<string>();
+      const allPorts = Array.from(
+        new Set([...directWiredPorts, ...embeddedManifoldPorts]),
       ).sort((a, b) => Number(a) - Number(b));
-      const sliceCount = Math.max(1, wiredPorts.length);
       const offsets = comp.layout?.tapOffsetsMm;
-      const rail = offsets && wiredPorts.length > 1 && wiredPorts.every(port => Number.isFinite(offsets[port]));
-      if (rail) wiredPorts.sort((a, b) => offsets[a] - offsets[b]);
+      const hasAllOffsets = Boolean(offsets && allPorts.length > 1 && allPorts.every((port) => Number.isFinite(offsets[port])));
+      if (hasAllOffsets) {
+        allPorts.sort((a, b) => offsets![a] - offsets![b] || Number(a) - Number(b));
+      }
+
+      type EmbeddedPortMeta = { exhId: string; edgeId: string; exType: 'EX3' | 'EX1'; closed: boolean; label?: string };
+      type EmbeddedTerm = { port: string; embedded: EmbeddedPortMeta };
+      const embeddedTerms: EmbeddedTerm[] = [];
+      const wiredOnlyPorts: string[] = [];
+      for (const port of allPorts) {
+        const emb = !directWiredPorts.has(port)
+          ? embeddedExhByHostPort.get(`${comp.id}::${port}`)
+          : undefined;
+        if (emb) {
+          embeddedTerms.push({ port, embedded: emb });
+        } else {
+          wiredOnlyPorts.push(port);
+        }
+      }
+
+      // Never attach EX1/closed/EX3 to chained PTriconnection end gates (causes FluidSIM 4.5 parameter hang/crash).
+      // Preserve folded terminators in metadata on slice 0 for lossless roundtrip.
+      const foldedMetaTerms = embeddedTerms.map((t) => ({
+        port: t.port,
+        exhId: t.embedded.exhId,
+        edgeId: t.embedded.edgeId,
+        exType: t.embedded.exType,
+        closed: t.embedded.closed,
+        ...(t.embedded.label ? { label: t.embedded.label } : {}),
+      }));
+
+      // Sort wired ports left-to-right by tap offset (or peer X coordinate) so West/East ends avoid backtracking
+      const portSortX = (port: string): number => {
+        if (hasAllOffsets && Number.isFinite(offsets![port])) return offsets![port];
+        const incEdge = (edgesByComp.get(comp.id) ?? []).find(
+          (e) =>
+            !collapsedEdgeIds.has(e.id) &&
+            ((e.from.componentId === comp.id && e.from.port === port) ||
+              (e.to.componentId === comp.id && e.to.port === port)),
+        );
+        if (incEdge) {
+          const peer = incEdge.from.componentId === comp.id ? incEdge.to : incEdge.from;
+          const px = gateX(peer);
+          if (px !== undefined) return px;
+        }
+        return Number(port);
+      };
+      wiredOnlyPorts.sort((a, b) => portSortX(a) - portSortX(b) || Number(a) - Number(b));
+
+      let leftFoldedWiredPort: string | undefined;
+      let rightFoldedWiredPort: string | undefined;
+      let singleSliceClosed = false;
+      const activePorts = [...wiredOnlyPorts];
+
+      if (activePorts.length >= 3) {
+        leftFoldedWiredPort = activePorts.shift();
+        rightFoldedWiredPort = activePorts.pop();
+      } else if (activePorts.length === 2) {
+        leftFoldedWiredPort = activePorts.shift();
+        rightFoldedWiredPort = activePorts.pop();
+        singleSliceClosed = true;
+      }
+
+      allPorts.length = 0;
+      allPorts.push(...activePorts);
+
+      const sliceCount = Math.max(1, allPorts.length);
+      const rail = Boolean(offsets && allPorts.length > 0 && allPorts.every((port) => Number.isFinite(offsets[port])));
       const half = 6144;
       const stepRaw = 18432;
       const totalSpan = (sliceCount - 1) * stepRaw;
@@ -639,7 +814,7 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
       let maxSliceX = Number.NEGATIVE_INFINITY;
 
       for (let s = 0; s < sliceCount; s++) {
-        const sx = rail ? mmToRawX(lxMm + offsets[wiredPorts[s]]) :
+        const sx = rail ? mmToRawX(lxMm + offsets![allPorts[s]]) :
           Math.min(printable.maxX - 8192, startCx + s * stepRaw);
         minSliceX = Math.min(minSliceX, sx - half);
         maxSliceX = Math.max(maxSliceX, sx + half);
@@ -657,6 +832,11 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
             ` S _MCP_MANIFOLD_SLICE I ${s}`,
             ...(rail ? [' S _MCP_RAIL B T'] : []),
             ` S _MCP_MANIFOLD_ROLE S ${sanitizeCtTextScalar(comp.params.busRole ?? 'supply')}`,
+            ...(s === 0 && comp.layout ? [` S _MCP_MANIFOLD_X F ${comp.layout.x}`, ` S _MCP_MANIFOLD_Y F ${comp.layout.y}`] : []),
+            ...(s === 0 && offsets ? [` S _MCP_MANIFOLD_OFFSETS_B64 S ${Buffer.from(JSON.stringify(offsets), 'utf8').toString('base64')}`] : []),
+            ...(s === 0 && foldedMetaTerms.length > 0
+              ? [` S _MCP_MANIFOLD_TERMS_B64 S ${Buffer.from(JSON.stringify(foldedMetaTerms), 'utf8').toString('base64')}`]
+              : []),
             ...(s === 0 ? commonMcpProps.slice(1) : []),
             ...(s === 0 && comp.label ? [` S _MCP_DESIGNATION S ${sanitizeCtTextScalar(comp.label)}`] : []),
             ' F con_descr1 x_offset I 0',
@@ -669,45 +849,35 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
         });
         routingObstacles.push({ ownerId: sliceObjId, cls: 'PTriconnection', x1: sx - half, y1: sy - half, x2: sx + half, y2: sy + half });
 
-        const assignedPort = wiredPorts[s];
-        const embedded = assignedPort ? embeddedExhByHostPort.get(`${comp.id}::${assignedPort}`) : undefined;
-        const gateCoords: Array<{ gn: number; px: number; py: number; norm: 'W' | 'N' | 'E'; isManifoldPort: boolean }> = [
-          { gn: 1, px: sx, py: sy, norm: 'W', isManifoldPort: false },
-          { gn: 2, px: sx, py: sy, norm: 'N', isManifoldPort: true },
-          { gn: 3, px: sx, py: sy, norm: 'E', isManifoldPort: false },
+        const assignedPort = allPorts[s];
+        // Official FluidSIM 4.5 PTriconnection horizontal rail order: gn=1 (West), gn=2 (East), gn=3 (North tap)
+        const gateCoords: Array<{ gn: number; px: number; py: number; norm: 'W' | 'E' | 'N'; role: 'west' | 'east' | 'tap' }> = [
+          { gn: 1, px: sx, py: sy, norm: 'W', role: 'west' },
+          { gn: 2, px: sx, py: sy, norm: 'E', role: 'east' },
+          { gn: 3, px: sx, py: sy, norm: 'N', role: 'tap' },
         ];
         let leftPid = -1;
         let rightPid = -1;
         for (const gc of gateCoords) {
           const extraPProps: string[] = [];
-          if (gc.isManifoldPort && assignedPort) {
+          let exType: 'EX0' | 'EX1' | 'EX3' = 'EX0';
+          let closed = false;
+
+          if (gc.role === 'tap' && assignedPort) {
             extraPProps.push(` S _MCP_MANIFOLD_PORT S ${sanitizeCtTextScalar(assignedPort)}`);
-            if (embedded) {
-              extraPProps.push(
-                embedded.closed
-                  ? ` S _MCP_PLUG_ID S ${sanitizeCtTextScalar(embedded.exhId)}`
-                  : ` S _MCP_EXH_ID S ${sanitizeCtTextScalar(embedded.exhId)}`,
-              );
-              extraPProps.push(
-                embedded.closed
-                  ? ` S _MCP_PLUG_EDGE_ID S ${sanitizeCtTextScalar(embedded.edgeId)}`
-                  : ` S _MCP_EXH_EDGE_ID S ${sanitizeCtTextScalar(embedded.edgeId)}`,
-              );
-              if (embedded.label) {
-                extraPProps.push(
-                  embedded.closed
-                    ? ` S _MCP_PLUG_LABEL S ${sanitizeCtTextScalar(embedded.label)}`
-                    : ` S _MCP_EXH_LABEL S ${sanitizeCtTextScalar(embedded.label)}`,
-                );
-              }
-            }
+          } else if (gc.role === 'tap' && singleSliceClosed) {
+            extraPProps.push(' S _MCP_MANIFOLD_END B T');
+            exType = 'EX1';
+            closed = true;
+          } else if (gc.role === 'west' && s === 0 && leftFoldedWiredPort) {
+            extraPProps.push(` S _MCP_MANIFOLD_PORT S ${sanitizeCtTextScalar(leftFoldedWiredPort)}`);
+          } else if (gc.role === 'east' && s === sliceCount - 1 && rightFoldedWiredPort) {
+            extraPProps.push(` S _MCP_MANIFOLD_PORT S ${sanitizeCtTextScalar(rightFoldedWiredPort)}`);
           }
-          // Bridge ends are internal to the manifold. Leaving them open vents the native circuit.
-          const endCap = (s === 0 && gc.gn === 1) || (s === sliceCount - 1 && gc.gn === 3);
-          if (endCap) extraPProps.push(' S _MCP_MANIFOLD_END B T');
+
           const pProps = buildPConnectionProps({
-            exType: endCap ? 'EX1' : gc.isManifoldPort && embedded ? embedded.exType : 'EX0',
-            closed: endCap || (gc.isManifoldPort && !!embedded?.closed),
+            exType,
+            closed,
             extraProps: extraPProps,
           });
           const pid = pushObj({
@@ -722,11 +892,15 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
             props: pProps,
           });
           emittedGates.push({ gateNum: gc.gn, parentId: sliceObjId, childId: pid });
-          routingPorts.set(pid, { objId: pid, parentId: sliceObjId, cls: 'PConnection', cx: gc.px, cy: gc.py, hidden: false, exitNormal: gc.norm, railTap: rail && gc.isManifoldPort });
+          routingPorts.set(pid, { objId: pid, parentId: sliceObjId, cls: 'PConnection', cx: gc.px, cy: gc.py, hidden: false, exitNormal: gc.norm, railTap: rail && gc.role === 'tap' });
           if (gc.gn === 1) leftPid = pid;
-          if (gc.gn === 3) rightPid = pid;
-          if (gc.isManifoldPort && assignedPort) {
+          if (gc.gn === 2) rightPid = pid;
+          if (gc.role === 'tap' && assignedPort) {
             portObjIdByCompPort.set(`${comp.id}::${assignedPort}`, pid);
+          } else if (gc.role === 'west' && s === 0 && leftFoldedWiredPort) {
+            portObjIdByCompPort.set(`${comp.id}::${leftFoldedWiredPort}`, pid);
+          } else if (gc.role === 'east' && s === sliceCount - 1 && rightFoldedWiredPort) {
+            portObjIdByCompPort.set(`${comp.id}::${rightFoldedWiredPort}`, pid);
           }
         }
         if (prevRightPortId !== null && leftPid >= 0) {
@@ -846,10 +1020,16 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
           }
         }
 
+        const useAllThreeWired = tapItems.length >= 3;
+        const leftEndItem = useAllThreeWired ? tapItems[0] : undefined;
+        const rightEndItem = useAllThreeWired ? tapItems[tapItems.length - 1] : undefined;
+        const sliceItems = useAllThreeWired ? tapItems.slice(1, -1) : tapItems;
+        const sliceXs = useAllThreeWired ? xs.slice(1, -1) : xs;
+
         let prevRightPid: number | null = null;
-        for (let i = 0; i < tapItems.length; i++) {
-          const item = tapItems[i];
-          const sx = xs[i];
+        for (let i = 0; i < sliceItems.length; i++) {
+          const item = sliceItems[i];
+          const sx = sliceXs[i];
           const sy = railY;
           const tapObjId = pushObj({
             cls,
@@ -875,17 +1055,17 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
           routingObstacles.push({ ownerId: tapObjId, cls, x1: sx - half, y1: sy - half, x2: sx + half, y2: sy + half });
 
           const tapNorm: 'N' | 'S' = item.otherY >= sy ? 'S' : 'N';
-          const gateDefs: Array<{ gn: number; norm: 'W' | 'N' | 'S' | 'E'; isTap: boolean }> = [
-            { gn: 1, norm: 'W', isTap: false },
-            { gn: 2, norm: tapNorm, isTap: true },
-            { gn: 3, norm: 'E', isTap: false },
+          const gateDefs: Array<{ gn: number; norm: 'W' | 'E' | 'N' | 'S'; boundItem?: typeof item }> = [
+            { gn: 1, norm: 'W', boundItem: i === 0 ? leftEndItem : undefined },
+            { gn: 2, norm: 'E', boundItem: i === sliceItems.length - 1 ? rightEndItem : undefined },
+            { gn: 3, norm: tapNorm, boundItem: item },
           ];
           let leftPid = -1;
           let rightPid = -1;
           for (const gd of gateDefs) {
             const extraPProps: string[] = [];
-            if (gd.isTap) {
-              extraPProps.push(` S _MCP_ELEC_RAIL_PORT S ${sanitizeCtTextScalar(item.myPort)}`);
+            if (gd.boundItem) {
+              extraPProps.push(` S _MCP_ELEC_RAIL_PORT S ${sanitizeCtTextScalar(gd.boundItem.myPort)}`);
             }
             const pProps =
               connCls === 'PConnection'
@@ -905,11 +1085,11 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
             emittedGates.push({ gateNum: gd.gn, parentId: tapObjId, childId: pid });
             routingPorts.set(pid, { objId: pid, parentId: tapObjId, cls: connCls, cx: sx, cy: sy, hidden: false, exitNormal: gd.norm });
             if (gd.gn === 1) leftPid = pid;
-            if (gd.gn === 3) rightPid = pid;
-            if (gd.isTap) {
-              portObjIdByEdgeEnd.set(`${item.edge.id}::${item.side}`, pid);
-              if (!portObjIdByCompPort.has(`${comp.id}::${item.myPort}`)) {
-                portObjIdByCompPort.set(`${comp.id}::${item.myPort}`, pid);
+            if (gd.gn === 2) rightPid = pid;
+            if (gd.boundItem) {
+              portObjIdByEdgeEnd.set(`${gd.boundItem.edge.id}::${gd.boundItem.side}`, pid);
+              if (!portObjIdByCompPort.has(`${comp.id}::${gd.boundItem.myPort}`)) {
+                portObjIdByCompPort.set(`${comp.id}::${gd.boundItem.myPort}`, pid);
               }
             }
           }
@@ -1091,9 +1271,11 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
       }
     }
     const gdiFlags = compiledValve ? compiledValve.gdiFlags : proto?.gdiFlags ?? 0;
-    const emittedRot = symbolRotation(comp);
+    const emittedRot = symRot;
 
-    const { dxf1, dxf2 } = symAlloc.allocateForComponent(comp, unitPerMm);
+    const alloc = symAlloc.allocateForComponent(comp, unitPerMm);
+    const dxf1 = alloc.dxf1;
+    const dxf2 = alloc.dxf2;
 
     const designationOnly = isValve || comp.type.startsWith('cylinder_') || comp.type === 'swivel_drive';
     const objProps: string[] = dedupeCtProps([
@@ -1125,17 +1307,20 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
     });
     routingObstacles.push({ ownerId: compObjId, cls, x1, y1, x2, y2 });
 
+    const valveGeom = isValve ? computeValveGeometry(comp) : undefined;
     const useTwoGatePav1 =
       comp.type === 'vacuum_suction_nozzle' && !wiredPorts.has('3');
     const useOneGatePsw1 =
       comp.type === 'pressure_switch_differential' && cls === 'PSW1';
-    const gates = useTwoGatePav1
-      ? (proto?.gates ?? [])
-          .filter((g) => g.portName !== '3')
-          .map((g, idx) => ({ ...g, gateIndex: idx + 1 }))
-      : useOneGatePsw1
-        ? (proto?.gates ?? []).filter((g) => g.portName === 'P1')
-        : (proto?.gates ?? []);
+    const gates = valveGeom
+      ? valveGeom.gates
+      : useTwoGatePav1
+        ? (proto?.gates ?? [])
+            .filter((g) => g.portName !== '3')
+            .map((g, idx) => ({ ...g, gateIndex: idx + 1 }))
+        : useOneGatePsw1
+          ? (proto?.gates ?? []).filter((g) => g.portName === 'P1')
+          : (proto?.gates ?? []);
     for (const g of gates) {
       const tPos = transformPoint(g.offsetMm.x, g.offsetMm.y, baseW, baseH, emittedRot, flip);
       const tNorm = transformNormal(g.normal, emittedRot, flip);
@@ -1144,27 +1329,31 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
 
       const extraPortProps: string[] = [];
       let embedded:
-        | { exhId: string; edgeId: string; exType: 'EX3' | 'EX1'; closed: boolean; label?: string }
+        | { exhId: string; edgeId: string; exType: 'EX3' | 'EX1'; closed: boolean; label?: string; fromExhManifold?: string }
         | undefined;
       if (g.portName) {
         embedded = embeddedExhByHostPort.get(`${comp.id}::${g.portName}`);
         if (embedded) {
-          extraPortProps.push(
-            embedded.closed
-              ? ` S _MCP_PLUG_ID S ${sanitizeCtTextScalar(embedded.exhId)}`
-              : ` S _MCP_EXH_ID S ${sanitizeCtTextScalar(embedded.exhId)}`,
-          );
-          extraPortProps.push(
-            embedded.closed
-              ? ` S _MCP_PLUG_EDGE_ID S ${sanitizeCtTextScalar(embedded.edgeId)}`
-              : ` S _MCP_EXH_EDGE_ID S ${sanitizeCtTextScalar(embedded.edgeId)}`,
-          );
-          if (embedded.label) {
+          if (embedded.fromExhManifold) {
+            extraPortProps.push(` S _MCP_EXH_BUS_PORT S ${sanitizeCtTextScalar(embedded.fromExhManifold)}`);
+          } else {
             extraPortProps.push(
               embedded.closed
-                ? ` S _MCP_PLUG_LABEL S ${sanitizeCtTextScalar(embedded.label)}`
-                : ` S _MCP_EXH_LABEL S ${sanitizeCtTextScalar(embedded.label)}`,
+                ? ` S _MCP_PLUG_ID S ${sanitizeCtTextScalar(embedded.exhId)}`
+                : ` S _MCP_EXH_ID S ${sanitizeCtTextScalar(embedded.exhId)}`,
             );
+            extraPortProps.push(
+              embedded.closed
+                ? ` S _MCP_PLUG_EDGE_ID S ${sanitizeCtTextScalar(embedded.edgeId)}`
+                : ` S _MCP_EXH_EDGE_ID S ${sanitizeCtTextScalar(embedded.edgeId)}`,
+            );
+            if (embedded.label) {
+              extraPortProps.push(
+                embedded.closed
+                  ? ` S _MCP_PLUG_LABEL S ${sanitizeCtTextScalar(embedded.label)}`
+                  : ` S _MCP_EXH_LABEL S ${sanitizeCtTextScalar(embedded.label)}`,
+              );
+            }
           }
         }
       }
@@ -1355,10 +1544,10 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
           });
           routingObstacles.push({ ownerId: tapObjId, cls: 'ETriconnection', x1: sx - half, y1: sy - half, x2: sx + half, y2: sy + half });
           const tapNorm: 'N' | 'S' = avgOtherY >= sy ? 'S' : 'N';
-          const gateDefs: Array<{ gn: number; norm: 'W' | 'N' | 'S' | 'E'; isTap: boolean }> = [
+          const gateDefs: Array<{ gn: number; norm: 'W' | 'E' | 'N' | 'S'; isTap: boolean }> = [
             { gn: 1, norm: 'W', isTap: false },
-            { gn: 2, norm: tapNorm, isTap: true },
-            { gn: 3, norm: 'E', isTap: false },
+            { gn: 2, norm: 'E', isTap: false },
+            { gn: 3, norm: tapNorm, isTap: true },
           ];
           let leftPid = -1;
           let rightPid = -1;
@@ -1381,7 +1570,7 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
             emittedGates.push({ gateNum: gd.gn, parentId: tapObjId, childId: pid });
             routingPorts.set(pid, { objId: pid, parentId: tapObjId, cls: 'EConnection', cx: sx, cy: sy, hidden: false, exitNormal: gd.norm });
             if (gd.gn === 1) leftPid = pid;
-            if (gd.gn === 3) rightPid = pid;
+            if (gd.gn === 2) rightPid = pid;
             if (gd.isTap) {
               portObjIdByEdgeEnd.set(`${item.edge.id}::${item.side}`, pid);
             }
@@ -1394,24 +1583,25 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
       }
     }
 
-    if (isValve) {
+    if (isValve && valveGeom) {
       let nextGate = gates.length + 1;
-      const gy = Math.round((y1 + y2) / 2);
       const emitSideUe = (act: ComponentNode['leftActuation'], isLeft: boolean): void => {
         const isActive = act?.type === 'solenoid' && Boolean(act.label);
-        const gap = isActive ? (comp.type === 'valve_2_2' ? 6 : 2) * unitPerMm : -2048;
-        const gx = isLeft ? x1 - gap : x2 + gap;
+        const anchor = isLeft ? valveGeom.leftUeMm : valveGeom.rightUeMm;
+        const uePos = transformPoint(anchor.x, anchor.y, baseW, baseH, emittedRot, flip);
+        const gx = x1 + Math.round(uePos.x * unitPerMm);
+        const ueY = y1 + Math.round(uePos.y * unitPerMm);
         const ueProps: string[] = [
           ' F label_pos x_offset I 0',
-          ' F label_pos y_offset I 0',
+          ` F label_pos y_offset I ${isActive ? 14336 : 0}`,
           ...(isActive ? [` S label S ${sanitizeCtTextScalar(act!.label)}`] : [' S state INT 4']),
         ];
         const ueId = pushObj({
           cls: 'UEConnection',
           x1: gx - 5120,
-          y1: gy - 5120,
+          y1: ueY - 5120,
           x2: gx + 5120,
-          y2: gy + 5120,
+          y2: ueY + 5120,
           rot: 0,
           flip: 0,
           flags: 4945923,
@@ -1420,6 +1610,7 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
         emittedGates.push({ gateNum: nextGate++, parentId: compObjId, childId: ueId });
       };
       const emitSideUm = (act: ComponentNode['leftActuation'], isLeft: boolean): void => {
+        const gy = Math.round((y1 + y2) / 2);
         const gx = isLeft ? x1 + 2048 : x2 - 2048;
         const isActive =
           Boolean(act) &&
@@ -1456,9 +1647,9 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
       comp.distanceRule &&
       comp.distanceRule.length > 0;
     if (isCylinderWithRule && comp.distanceRule) {
-      const drH = 8 * 1024;
-      const drY2 = Math.max(titleY2 + 22 * 1024, y1 - 3 * 1024);
-      const drY1 = Math.max(titleY2 + 21 * 1024, drY2 - drH);
+      const drH = 11264;
+      const drY2 = Math.max(titleY2 + 16 * 1024, y1 - 17408);
+      const drY1 = Math.max(titleY2 + 4 * 1024, drY2 - drH);
       const drProps: string[] = [
         ' F label_pos x_offset I 0',
         ' F label_pos y_offset I 0',
@@ -1482,11 +1673,13 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
         flags: 4253703,
         props: drProps,
       });
+      const rTopMm = (drY1 - originOffsetY) / unitPerMm + yShiftMm;
+      const rBotMm = (drY2 - originOffsetY) / unitPerMm + yShiftMm;
       reservedLabelBoxesMm.push({
         x: lxMm,
-        y: Math.max(10, lyMm - 12),
+        y: Math.max(10, rTopMm - 2),
         width: Math.max(tBox.w, 30),
-        height: 9,
+        height: Math.max(9, rBotMm - rTopMm + 3),
       });
     }
 
@@ -1499,7 +1692,7 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
     if (isActuator && !isCylinderWithRule && comp.distanceRule?.length) {
       reservedLabelBoxesMm.push({ x: lxMm, y: lyMm - 12, width: Math.max(tBox.w, 28), height: 9 });
     }
-    const hasSignalTag = cls === 'PSW1' || [comp.leftActuation, comp.rightActuation].some(a =>
+    const hasSignalTag = cls === 'PSW1' || cls === 'PEW' || [comp.leftActuation, comp.rightActuation].some(a =>
       a?.label && a.label === comp.label && ['solenoid','roller','idle_return_roller'].includes(a.type));
     if (comp.type === 'swivel_drive' && comp.distanceRule?.length) {
       reservedLabelBoxesMm.push({x: lxMm - 7, y: lyMm - 3, width: tBox.w + 14, height: tBox.h + 6});
@@ -1507,8 +1700,10 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
     if (isValve) {
       for (const [i, side] of [comp.leftActuation, comp.rightActuation].entries()) {
         if (!side?.label) continue;
-        const w = 4 + 2.5 * side.label.length + (comp.type === 'valve_2_2' ? 6 : 2);
-        reservedLabelBoxesMm.push({x: i ? lxMm + tBox.w : lxMm - w, y: lyMm + tBox.h / 2 - 3, width: w, height: 6});
+        const w = 4 + 2.5 * side.label.length;
+        // Reserve below-coil tag footprint matching UEConnection label_pos y_offset = 14336 (~4.67mm)
+        const rx = i === 0 ? lxMm - 2 : lxMm + tBox.w - w + 2;
+        reservedLabelBoxesMm.push({ x: rx, y: lyMm + tBox.h + 1, width: w, height: 6 });
       }
     }
     labelableSymbols.push({
@@ -1744,10 +1939,17 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
     const cyA = Math.round((portA.y1 + portA.y2) / 2);
 
     if (pts && pts.length >= 2) {
+      const emitPts =
+        re.isManifoldBridge &&
+        pts.length === 2 &&
+        Math.abs(pts[0].y - pts[1].y) <= 2 &&
+        Math.abs(pts[0].x - pts[1].x) > 4
+          ? [pts[0], { x: Math.round((pts[0].x + pts[1].x) / 2), y: pts[0].y }, pts[1]]
+          : pts;
       const edgeLLines: string[] = [];
-      for (let i = 0; i < pts.length - 1; i++) {
-        const a = pts[i];
-        const b = pts[i + 1];
+      for (let i = 0; i < emitPts.length - 1; i++) {
+        const a = emitPts[i];
+        const b = emitPts[i + 1];
         const dx1 = Math.round(a.x - cxA + 5120);
         const dy1 = Math.round(a.y - cyA + 5120);
         // FluidSIM measures the end point from the opposite corner of the port box.
@@ -1777,14 +1979,19 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
   }
 
   // 5. Place designation & section labels collision-free via `labelPlacer`
+  const labelSheetY = Math.max(12, yShiftMm);
+  const labelMaxBottomMm =
+    sheetHeightMm >= 280 && sheetHeightMm <= 305 && maxDocYMm <= 255
+      ? Math.min(258, sheetHeightMm - 16)
+      : sheetHeightMm - 16;
   const placedLabels = placeSchematicLabels({
     symbols: labelableSymbols,
     wireSegmentsMm,
     sheetBoundsMm: {
       x: 6,
-      y: Math.max(12, yShiftMm),
+      y: labelSheetY,
       width: sheetWidthMm - 12,
-      height: sheetHeightMm - Math.max(28, yShiftMm + 16),
+      height: Math.max(40, labelMaxBottomMm - labelSheetY),
     },
     reservedBoxesMm: reservedLabelBoxesMm,
   });

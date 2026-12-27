@@ -1202,13 +1202,38 @@ export function parseCtContainerToDocument(
       const hMm = proto?.sizeMm.height ?? 6;
       const midCx = (b.minX + b.maxX) / 2;
       const midCy = (b.minY + b.maxY) / 2;
-      c.layout.x = Number((((midCx - parsedOriginX) / parsedUnitPerMm) - wMm / 2).toFixed(2));
-      c.layout.y = Number((((midCy - parsedOriginY) / parsedUnitPerMm) + parsedYShiftMm - hMm / 2).toFixed(2));
+      const firstSliceIdx = Array.from(manifoldSliceByObjIdx.entries())
+        .filter(([idx]) => compIdByObjIdx.get(idx) === c.id)
+        .sort((a, b) => a[1] - b[1])[0]?.[0];
+      const firstSliceObj = firstSliceIdx !== undefined ? objByIdx.get(firstSliceIdx) : undefined;
+      const explicitX = firstSliceObj ? getNumberProp(firstSliceObj.props, '_MCP_MANIFOLD_X', NaN) : NaN;
+      const explicitY = firstSliceObj ? getNumberProp(firstSliceObj.props, '_MCP_MANIFOLD_Y', NaN) : NaN;
+      c.layout.x = Number.isFinite(explicitX)
+        ? explicitX
+        : Number((((midCx - parsedOriginX) / parsedUnitPerMm) - wMm / 2).toFixed(2));
+      c.layout.y = Number.isFinite(explicitY)
+        ? explicitY
+        : Number((((midCy - parsedOriginY) / parsedUnitPerMm) + parsedYShiftMm - hMm / 2).toFixed(2));
+      const explicitOffB64 = firstSliceObj ? getScalarProp(firstSliceObj.props, '_MCP_MANIFOLD_OFFSETS_B64') : undefined;
+      if (explicitOffB64) {
+        try {
+          const parsedOff = JSON.parse(Buffer.from(explicitOffB64, 'base64').toString('utf8')) as Record<string, number>;
+          if (parsedOff && typeof parsedOff === 'object' && !Array.isArray(parsedOff)) {
+            c.layout.tapOffsetsMm = { ...parsedOff };
+          }
+        } catch {
+          // ignore malformed metadata
+        }
+      }
       for (const idx of manifoldSliceByObjIdx.keys()) {
         if (compIdByObjIdx.get(idx) !== c.id) continue;
         const slice = objByIdx.get(idx)!;
         if (!getBoolProp(slice.props, '_MCP_RAIL')) continue;
-        const tap = gatesByParent.get(idx)?.find(g => g.gateNum === 2);
+        if (explicitOffB64) continue;
+        const sliceGates = gatesByParent.get(idx) ?? [];
+        const tap =
+          sliceGates.find(g => g.gateNum === 3 && getScalarProp(objByIdx.get(g.childId)?.props ?? [], '_MCP_MANIFOLD_PORT') !== undefined) ??
+          sliceGates.find(g => g.gateNum === 2 && getScalarProp(objByIdx.get(g.childId)?.props ?? [], '_MCP_MANIFOLD_PORT') !== undefined);
         const port = tap && getScalarProp(objByIdx.get(tap.childId)?.props ?? [], '_MCP_MANIFOLD_PORT');
         if (port && /^\d+$/.test(port)) {
           const x = ((slice.x1 + slice.x2) / 2 - parsedOriginX) / parsedUnitPerMm;
@@ -1475,6 +1500,7 @@ export function parseCtContainerToDocument(
   for (const obj of ast.objects) {
     if (obj.cls !== 'PConnection') continue;
     if (getBoolProp(obj.props, '_MCP_MANIFOLD_END')) continue;
+    if (getScalarProp(obj.props, '_MCP_EXH_BUS_PORT')) continue;
     if (!parentByChild.has(obj.idx)) continue;
     if (connectedPortObjIndices.has(obj.idx)) continue;
 
@@ -1516,6 +1542,106 @@ export function parseCtContainerToDocument(
       to: { componentId: termId, port: '1' },
       domain: 'pneumatic',
     });
+  }
+
+  // Reconstruct folded terminators stored on PTriconnection manifold slice 0 (_MCP_MANIFOLD_TERMS_B64)
+  for (const obj of ast.objects) {
+    if (obj.cls !== 'PTriconnection') continue;
+    const rawTermsB64 = getScalarProp(obj.props, '_MCP_MANIFOLD_TERMS_B64');
+    const manifoldId = getScalarProp(obj.props, '_MCP_MANIFOLD_ID');
+    if (!rawTermsB64 || !manifoldId) continue;
+    try {
+      const terms = JSON.parse(Buffer.from(rawTermsB64, 'base64').toString('utf8')) as Array<{
+        port: string;
+        exhId: string;
+        edgeId: string;
+        exType: 'EX3' | 'EX1';
+        closed: boolean;
+        label?: string;
+      }>;
+      if (!Array.isArray(terms)) continue;
+      for (const t of terms) {
+        const termId = allocId(t.exhId);
+        const termEdgeId = allocEdgeId(t.edgeId);
+        components.push({
+          id: termId,
+          type: t.closed ? 'blind_plug' : 'exhaust_silencer',
+          ...(t.label ? { label: t.label } : {}),
+          params: {},
+          layout: { x: rawToMmX(obj.x2), y: rawToMmY(obj.y1) },
+        });
+        connections.push({
+          id: termEdgeId,
+          from: { componentId: manifoldId, port: t.port },
+          to: { componentId: termId, port: '1' },
+          domain: 'pneumatic',
+        });
+      }
+    } catch {
+      // ignore malformed metadata
+    }
+  }
+
+  // Reconstruct collapsed exhaust pneumatic_manifold rails stored on title text (_MCP_EXH_MANIFOLDS_B64)
+  const titleTextObj = titleObjIdx >= 0 ? objByIdx.get(titleObjIdx) : undefined;
+  const rawExhManifoldsB64 = titleTextObj ? getScalarProp(titleTextObj.props, '_MCP_EXH_MANIFOLDS_B64') : undefined;
+  if (rawExhManifoldsB64) {
+    try {
+      const list = JSON.parse(Buffer.from(rawExhManifoldsB64, 'base64').toString('utf8')) as Array<{
+        id: string;
+        label?: string;
+        group?: string;
+        sectionLabel?: string;
+        params: Record<string, number | string | boolean>;
+        layout?: { x: number; y: number; tapOffsetsMm?: Record<string, number> };
+        embeddedTerms: Array<{ port: string; exhId: string; edgeId: string; exType: 'EX3' | 'EX1'; closed: boolean; label?: string }>;
+        peerEdges: Array<{ edgeId: string; manifoldPort: string; peerCompId: string; peerPort: string; fromManifold: boolean }>;
+      }>;
+      if (Array.isArray(list)) {
+        for (const m of list) {
+          const mId = allocId(m.id);
+          components.push({
+            id: mId,
+            type: 'pneumatic_manifold',
+            ...(m.label ? { label: m.label } : {}),
+            ...(m.group ? { group: m.group } : {}),
+            ...(m.sectionLabel ? { sectionLabel: m.sectionLabel } : {}),
+            params: { ...(m.params ?? {}) },
+            ...(m.layout ? { layout: { ...m.layout } } : {}),
+          });
+          for (const t of m.embeddedTerms ?? []) {
+            const termId = allocId(t.exhId);
+            const termEdgeId = allocEdgeId(t.edgeId);
+            components.push({
+              id: termId,
+              type: t.closed ? 'blind_plug' : 'exhaust_silencer',
+              ...(t.label ? { label: t.label } : {}),
+              params: {},
+              layout: m.layout ? { x: m.layout.x, y: m.layout.y } : { x: 0, y: 0 },
+            });
+            connections.push({
+              id: termEdgeId,
+              from: { componentId: mId, port: t.port },
+              to: { componentId: termId, port: '1' },
+              domain: 'pneumatic',
+            });
+          }
+          for (const pe of m.peerEdges ?? []) {
+            const edgeId = allocEdgeId(pe.edgeId);
+            const mEnd = { componentId: mId, port: pe.manifoldPort };
+            const pEnd = { componentId: pe.peerCompId, port: pe.peerPort };
+            connections.push({
+              id: edgeId,
+              from: pe.fromManifold ? mEnd : pEnd,
+              to: pe.fromManifold ? pEnd : mEnd,
+              domain: 'pneumatic',
+            });
+          }
+        }
+      }
+    } catch {
+      // ignore malformed metadata
+    }
   }
 
   // PAV1 embedded exhaust port 3 silencer
