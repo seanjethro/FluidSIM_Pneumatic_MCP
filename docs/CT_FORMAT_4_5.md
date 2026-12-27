@@ -128,7 +128,7 @@ Decompressing the payload yields a Latin-1 / ASCII document composed of 4 sequen
 | `PPE1` | `air_source` | `gate1` → `"1"` (`P_LIM` bar, `FLOW` L/min). Also reads `CompressorFixedP`. |
 | `PPE2` | `air_service_unit` | `gate1` → `"1"`, `gate2` → `"2"` (`P_SOLL` bar, `NN_FLOW` L/min). |
 | `PTriconnection` | `pneumatic_junction` | `gate1..4` → `"1".."4"`. |
-| `PConnection` (`ex_type S EX3`) | `exhaust_silencer` | Embedded silencer on unconnected valve exhaust ports (`EX0`=open, `EX3`=silencer, `EX4`=plug). |
+| `PConnection` (`ex_type S EX3` / `EX1 + closed` / `EX4`) | `exhaust_silencer` / `blind_plug` | Embedded port terminators: `EX0`=open port, `EX3`=exhaust silencer triangle, `EX1` with `S closed B T`=blind plug (`EX4` is open exhaust in FluidSIM 4.5). |
 | `CylDGPPAB` | `cylinder_single_acting` / `cylinder_double_acting` | `SPRING_R B T` (or 1 `PConnection`) = SAC (`gate1` → `"A"`); 2 `PConnection` = DAC (`gate1` → `"A"`, `gate2` → `"B"`). `HUB` = stroke mm, `A_K` = bore area cm², `A_R` = ring area cm². |
 | `R_SCHALT` | `distanceRule` on nearest cylinder | `label0/pos0`, `label1/pos1`, ... (`mm`). |
 | `WV_3` | `valve_3_2` | `gate1`→`"2"`, `gate2`→`"1"`, `gate3`→`"3"`, `gate4`→`"12"`, `gate5`→`"10"`, `gate6..7`=`UEConnection` (solenoid labels), `gate8..9`=`UMConnection` (roller labels). `SPRING_R S TRUE`, `ACTUATION_L_MA` (`AL_MA3`/`AL_MA4F`/`AL_MA5`), `ACTUATION_L_ME` (`AL_ME2`), `ACTUATION_L_EL_PN` (`AL_PE1`=solenoid, `AL_PE2`=pilot). |

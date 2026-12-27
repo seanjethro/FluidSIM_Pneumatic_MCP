@@ -1,6 +1,7 @@
 import type { AccessMode } from './accessMode';
 import { assertCanMutate } from './accessMode';
-import { EngineeringError } from '../contracts/errors';
+import { EngineeringError } from '../core/errors';
+import { hasOwn } from '../core/safeMap';
 
 export type ToolGroup = 'workspace' | 'read' | 'author' | 'verify';
 
@@ -105,7 +106,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: true,
     requiresAuthoring: true,
     defaultMaxPayloadBytes: 32_768,
-    description: 'One-call Semantic IR v2 circuit builder with named nets, inline port terminators, D4 orientation, auto-layout, F9 verification, and SVG quality score.',
+    description: 'One-call Semantic IR v3 circuit builder with named nets, inline port terminators, D4 orientation, auto-layout, F9 verification, and SVG quality score.',
   },
   circuit_clone: {
     name: 'circuit_clone',
@@ -184,8 +185,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
 };
 
 export function getToolPolicy(toolName: string): ToolPolicy {
-  const policy = TOOL_POLICIES[toolName];
-  if (!policy) {
+  if (!hasOwn(TOOL_POLICIES, toolName)) {
     throw new EngineeringError({
       category: 'AccessDenied',
       code: 'UNKNOWN_TOOL_POLICY',
@@ -194,7 +194,7 @@ export function getToolPolicy(toolName: string): ToolPolicy {
       suggestedFix: 'Invoke one of the documented fluidsim-pneumatics-mcp tools.',
     });
   }
-  return policy;
+  return TOOL_POLICIES[toolName];
 }
 
 export function enforceToolPolicy(toolName: string, mode: AccessMode): ToolPolicy {

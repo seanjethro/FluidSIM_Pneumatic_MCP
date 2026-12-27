@@ -1,59 +1,41 @@
-import type { CircuitDocument } from '../contracts/circuit';
+import type { CircuitDocument } from '../core/circuit';
+import { serializeIrJsonDocument } from '../ir/irJsonCodec';
 import { encodeCtContainer } from './ctBinaryCodec';
-import { serializeDocumentToCtContainer } from './ctTextCodec';
+import { serializeDocumentToCtContainer } from './ctEmit';
 
 export interface SerializeOptions {
+  format?: 'fluidsim-4.5-ct' | 'fsim-ir-json';
   targetPath?: string;
-  format?: 'fsim-ir-json' | 'fluidsim-4.5-ct';
 }
 
-/**
- * Serializes a CircuitDocument deterministically into either native FluidSIM 4.5 `.ct`
- * binary format or `.fsim.json` semantic IR while preserving rawAst & rawMetadata.
- */
 export function serializeCircuitDocument(
-  document: CircuitDocument,
-  options: SerializeOptions = {},
+  doc: CircuitDocument,
+  options?: SerializeOptions,
 ): Buffer {
-  const targetPath = options.targetPath ?? '';
+  const targetPath = options?.targetPath?.toLowerCase() ?? '';
   const targetFormat =
-    options.format ??
-    (targetPath.toLowerCase().endsWith('.ct') ? 'fluidsim-4.5-ct' : 'fsim-ir-json');
+    options?.format ??
+    (targetPath.endsWith('.ct')
+      ? 'fluidsim-4.5-ct'
+      : targetPath.endsWith('.fsim.json') || targetPath.endsWith('.json')
+        ? 'fsim-ir-json'
+        : doc.metadata.format);
 
-  if (targetFormat === 'fluidsim-4.5-ct') {
-    const container = serializeDocumentToCtContainer(document);
-    return encodeCtContainer({
-      ...container,
-      sheetWidthMm: document.metadata.sheetWidthMm,
-      sheetHeightMm: document.metadata.sheetHeightMm,
-    });
+  if (targetFormat === 'fsim-ir-json') {
+    return serializeIrJsonDocument(doc);
   }
 
-  const canonical: CircuitDocument = {
-    schemaVersion: '1.0',
-    metadata: {
-      ...document.metadata,
-      fluidsimVersion: '4.5',
-      format: 'fsim-ir-json',
-    },
-    components: document.components.map((c) => ({
-      ...c,
-      params: { ...c.params },
-      ...(c.leftActuation ? { leftActuation: { ...c.leftActuation } } : {}),
-      ...(c.rightActuation ? { rightActuation: { ...c.rightActuation } } : {}),
-      ...(c.distanceRule ? { distanceRule: c.distanceRule.map((m) => ({ ...m })) } : {}),
-      ...(c.layout ? { layout: { ...c.layout } } : {}),
-      ...(c.rawMetadata ? { rawMetadata: c.rawMetadata } : {}),
-    })),
-    connections: document.connections.map((e) => ({
-      ...e,
-      from: { ...e.from },
-      to: { ...e.to },
-      ...(e.waypoints ? { waypoints: e.waypoints.map((pt) => ({ ...pt })) } : {}),
-      ...(e.rawMetadata ? { rawMetadata: e.rawMetadata } : {}),
-    })),
-    ...(document.rawAst ? { rawAst: document.rawAst } : {}),
-  };
-
-  return Buffer.from(`${JSON.stringify(canonical, null, 2)}\n`, 'utf8');
+  const ctData = serializeDocumentToCtContainer(doc);
+  return encodeCtContainer({
+    headerLinesB64: ctData.headerLinesB64,
+    profile: ctData.profile,
+    previewBlockB64: ctData.previewBlockB64,
+    fsPreviewBlock: ctData.fsPreviewBlock,
+    coPreviewBlockB64: ctData.coPreviewBlockB64,
+    previewOrder: ctData.previewOrder,
+    ctBody: ctData.ctBody,
+    trailerText: ctData.trailerText,
+    sheetWidthMm: doc.metadata.sheetWidthMm,
+    sheetHeightMm: doc.metadata.sheetHeightMm,
+  });
 }

@@ -11,8 +11,8 @@ import {
 } from '../codec/ctBinaryCodec';
 import { parseCircuitBuffer } from '../codec/ctParser';
 import { serializeCircuitDocument } from '../codec/ctSerializer';
-import { applyCircuitPatch } from '../authoring/patchEngine';
-import { EngineeringError } from '../contracts/errors';
+import { applyCircuitPatch } from '../workflows/patchWorkflow';
+import { EngineeringError } from '../core/errors';
 
 /** Deterministic Mulberry32 PRNG for reproducible fuzzing. */
 function mulberry32(seed: number): () => number {

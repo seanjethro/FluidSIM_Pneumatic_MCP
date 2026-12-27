@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { CircuitDocument, ComponentNode, FluidSimFlippedCode } from '../contracts/circuit';
-import type { PortNormal } from '../contracts/catalog';
+import type { CircuitDocument, ComponentNode, FluidSimFlippedCode } from '../core/circuit';
+import type { PortNormal } from '../core/catalog';
 import {
   flippedCodeToMirror,
   mirrorToFlippedCode,
@@ -12,21 +12,21 @@ import {
   transformSymPrimitivesMm,
   type RotationDeg,
   type SymPrimitive,
-} from '../codec/ctTransform';
+} from '../core/d4Transform';
 import {
   compileFluidSim45Valve,
   verifyCtValveSolverInvariants,
 } from '../codec/ctValveCompiler';
-import { normalizeCircuitTopology } from '../authoring/topologyNormalizer';
+import { normalizeCircuitTopology } from '../ir/lowerTopology';
 import { serializeCircuitDocument } from '../codec/ctSerializer';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseCircuitBuffer } from '../codec/ctParser';
 import { decodeCtContainer, verifyCtPayloadLinearBounds } from '../codec/ctBinaryCodec';
-import { verifyCtVisualLayoutInvariants } from '../codec/ctTextCompiler';
+import { verifyCtVisualLayoutInvariants } from '../codec/ctInvariants';
 import { validateCircuitStatic } from '../simulator/validator';
-import { generateCircuitFromSpec } from '../authoring/specGenerator';
+import { generateCircuitFromSpec } from '../workflows/specGenerator';
 import { WorkspaceGuard } from '../safety/workspaceGuard';
 import { handleCircuitApplyPatch } from '../mcp/tools/authorTools';
 

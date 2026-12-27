@@ -426,7 +426,7 @@ test('Streamable HTTP transport serves /health and full MCP sessions on /mcp', a
     const health = (await healthResp.json()) as { status: string; transport: string; version: string };
     assert.equal(health.status, 'ok');
     assert.equal(health.transport, 'streamable-http');
-    assert.equal(health.version, '2.0.0');
+    assert.equal(health.version, '3.0.0');
 
     // 1b. Malformed JSON returns 400 with JSON-RPC -32700 parse error
     const badJsonResp = await fetch(srv.url, {

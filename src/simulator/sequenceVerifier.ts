@@ -1,233 +1,410 @@
-import type { CircuitDocument } from '../contracts/circuit';
-import type { SequenceAssertion, SequenceVerificationResult } from '../contracts/simulation';
+import type { CircuitDocument } from '../core/circuit';
+import type {
+  SequenceAssertion,
+  SequenceVerificationResult,
+  SimDiagnostic,
+  SimEventRecord,
+  SimSample,
+} from '../core/simulation';
 import { simulateCircuit } from './simulator';
 
-interface ExpectedMotionGroup {
-  raw: string;
-  tokens: string[];
+type ParsedExpectedStep =
+  | { kind: 'wait'; waitMs: number; raw: string }
+  | { kind: 'motions'; tokens: string[]; raw: string };
+
+function parseWaitDurationMs(raw: string): number | null {
+  const m = raw.trim().match(/^(?:WAIT|DWELL)\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*(ms|s)?$/i);
+  if (!m) return null;
+  const val = Number(m[1]);
+  if (!Number.isFinite(val) || val < 0) return null;
+  return (m[2] ?? 'ms').toLowerCase() === 's' ? Math.round(val * 1000) : Math.round(val);
 }
 
-function parseExpectedMotionGroups(expectedSequence: readonly string[]): {
-  groups: ExpectedMotionGroup[];
-  totalDwellMs: number;
-  totalMotionsPerCycle: number;
-} {
-  const groups: ExpectedMotionGroup[] = [];
-  let totalDwellMs = 0;
-
-  for (const raw of expectedSequence) {
-    const trimmed = raw.trim();
-    const dwellMatch = /^(?:WAIT|DWELL|T)\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(ms|s)?$/i.exec(trimmed);
-    if (dwellMatch) {
-      const val = Number(dwellMatch[1]);
-      const unit = (dwellMatch[2] ?? 'ms').toLowerCase();
-      totalDwellMs += Math.round(unit === 's' ? val * 1000 : val);
-      continue;
-    }
-
-    const compact = trimmed.replace(/[\s,&]+/g, '');
-    const tokens: string[] = [];
-    const regex = /([A-Za-z][A-Za-z0-9]*)([+-])/g;
-    let m: RegExpExecArray | null;
-    while ((m = regex.exec(compact)) !== null) {
-      tokens.push(`${m[1]}${m[2]}`);
-    }
-    if (tokens.length > 0) {
-      groups.push({ raw: trimmed, tokens });
+/**
+ * Splits a motion group string into normalized actuator motion tokens while
+ * preserving IEC prefixes (`-1A1+`), underscores (`CYL_A+`), and simultaneous
+ * concatenated tokens (`A+B+`, `-1A1+-2A1+`, `A- B-`).
+ */
+export function splitMotionTokens(rawStep: string): string[] {
+  const out: string[] = [];
+  for (const part of rawStep.split(/[\s,;]+/)) {
+    const chunk = part.trim();
+    if (!chunk) continue;
+    // Match optional leading '-' followed by identifier chars ending in '+' or '-'
+    const matches = chunk.match(/-?[A-Za-z0-9_]+?[+-]/g);
+    if (matches && matches.join('') === chunk) {
+      out.push(...matches);
     } else {
-      groups.push({ raw: trimmed, tokens: [trimmed] });
+      out.push(chunk);
     }
   }
-
-  const totalMotionsPerCycle = groups.reduce((acc, g) => acc + g.tokens.length, 0);
-  return { groups, totalDwellMs, totalMotionsPerCycle };
+  return out;
 }
 
-function matchGroupAt(
-  observed: readonly string[],
-  obsIdx: number,
-  group: ExpectedMotionGroup,
-): { matched: boolean; partialOk: boolean } {
-  const need = group.tokens.length;
-  const available = observed.slice(obsIdx, obsIdx + need);
-  if (available.length < need) {
-    // Check if available is a valid subset (only used for trailing partial cycle in continuous mode)
-    const remaining = [...group.tokens];
-    for (const tok of available) {
-      const pos = remaining.indexOf(tok);
-      if (pos < 0) return { matched: false, partialOk: false };
-      remaining.splice(pos, 1);
+function parseExpectedSteps(steps: readonly string[]): ParsedExpectedStep[] {
+  const out: ParsedExpectedStep[] = [];
+  for (const raw of steps) {
+    const waitMs = parseWaitDurationMs(raw);
+    if (waitMs !== null) {
+      out.push({ kind: 'wait', waitMs, raw });
+    } else {
+      const tokens = splitMotionTokens(raw);
+      if (tokens.length > 0) {
+        out.push({ kind: 'motions', tokens, raw });
+      }
     }
-    return { matched: false, partialOk: true };
   }
-  const remaining = [...group.tokens];
-  for (const tok of available) {
-    const pos = remaining.indexOf(tok);
-    if (pos < 0) return { matched: false, partialOk: false };
-    remaining.splice(pos, 1);
+  return out;
+}
+
+interface MotionWindow {
+  token: string;
+  startTimeMs: number;
+  endTimeMs: number;
+}
+
+function buildMotionWindows(events: readonly SimEventRecord[], observedSequence: readonly string[]): MotionWindow[] {
+  const startQueue: Array<{ token: string; timeMs: number; label: string; isExtend: boolean }> = [];
+  const endEvents: Array<{ timeMs: number; label: string; isExtend: boolean; used: boolean }> = [];
+
+  for (const ev of events) {
+    if (ev.kind === 'cylinder_start_extend' && ev.label) {
+      startQueue.push({ token: `${ev.label}+`, timeMs: ev.timeMs, label: ev.label, isExtend: true });
+    } else if (ev.kind === 'cylinder_start_retract' && ev.label) {
+      startQueue.push({ token: `${ev.label}-`, timeMs: ev.timeMs, label: ev.label, isExtend: false });
+    } else if (ev.kind === 'cylinder_extended' && ev.label) {
+      endEvents.push({ timeMs: ev.timeMs, label: ev.label, isExtend: true, used: false });
+    } else if (ev.kind === 'cylinder_retracted' && ev.label) {
+      endEvents.push({ timeMs: ev.timeMs, label: ev.label, isExtend: false, used: false });
+    }
   }
-  return { matched: true, partialOk: true };
+
+  return observedSequence.map((tok, i) => {
+    const st = startQueue[i];
+    const startTimeMs = st?.timeMs ?? 0;
+    const match = tok.match(/^(.+?)([+-])$/);
+    const label = match ? match[1] : st?.label ?? tok;
+    const isExtend = match ? match[2] === '+' : st?.isExtend ?? true;
+    let endTimeMs = startTimeMs;
+    for (const ee of endEvents) {
+      if (!ee.used && ee.label === label && ee.isExtend === isExtend && ee.timeMs >= startTimeMs) {
+        ee.used = true;
+        endTimeMs = ee.timeMs;
+        break;
+      }
+    }
+    return { token: tok, startTimeMs, endTimeMs };
+  });
+}
+
+function evaluateEStopBehavior(
+  doc: CircuitDocument,
+  assertion: SequenceAssertion,
+  durationMs: number,
+  stepMs: number,
+): { passed: boolean; diagnostics: SimDiagnostic[]; reason?: string } {
+  const estop = assertion.eStopCheck!;
+  const eInputs = [
+    ...assertion.inputs.filter((inp) => inp.atMs < estop.triggerAtMs),
+    { label: estop.label, action: 'hold' as const, atMs: estop.triggerAtMs },
+  ];
+
+  const estopSim = simulateCircuit(doc, {
+    durationMs,
+    stepMs,
+    inputs: eInputs,
+    supplyPressureBar: assertion.supplyPressureBar,
+    initialStateOverrides: assertion.initialStateOverrides,
+    includeSamples: true,
+    sampleIntervalMs: stepMs,
+  });
+
+  const extraDiags = [...estopSim.diagnostics];
+  const fatalDiag = estopSim.diagnostics.find((d) => d.severity === 'error');
+  if (fatalDiag) {
+    return {
+      passed: false,
+      diagnostics: extraDiags,
+      reason: `E-stop simulation emitted error ${fatalDiag.code}: ${fatalDiag.message}`,
+    };
+  }
+
+  const graceMs = estop.expectNoFurtherMotionsAfterMs ?? 250;
+  const cutoffMs = estop.triggerAtMs + graceMs;
+
+  // Fail on any new actuator extension/sequence initiation or valve/solenoid activation well after E-stop trigger
+  const lateSequenceStart = estopSim.events.find(
+    (e) =>
+      e.timeMs > cutoffMs &&
+      (e.kind === 'cylinder_start_extend' ||
+        e.kind === 'cylinder_extended' ||
+        e.kind === 'cylinder_start_retract'),
+  );
+  if (lateSequenceStart) {
+    return {
+      passed: false,
+      diagnostics: extraDiags,
+      reason: `E-stop failed: actuator event "${lateSequenceStart.detail}" continued at t=${lateSequenceStart.timeMs}ms (after cutoff ${cutoffMs}ms).`,
+    };
+  }
+
+  const lateControlSwitch = estopSim.events.find(
+    (e) =>
+      e.timeMs > estop.triggerAtMs + 60 &&
+      e.kind === 'valve_switched' &&
+      !e.detail.includes('switched left -> right') &&
+      !e.detail.includes('-> center'),
+  );
+  if (lateControlSwitch) {
+    return {
+      passed: false,
+      diagnostics: extraDiags,
+      reason: `E-stop failed: valve kept advancing sequence ("${lateControlSwitch.detail}") at t=${lateControlSwitch.timeMs}ms.`,
+    };
+  }
+
+  // Check quantitative actuator position displacement after cutoff (catches 80+ mm partial crushing travel
+  // without false-failing safe monotonic spring-return retractions to home = 0mm)
+  const samples = estopSim.samples ?? [];
+  const cutoffIdx = samples.findIndex((s) => s.timeMs >= cutoffMs);
+  if (cutoffIdx >= 0) {
+    const baseSample: SimSample = samples[cutoffIdx];
+    const POST_ESTOP_TOLERANCE_MM = 5.0;
+    const retractStartedSafelyBeforeCutoff = new Set<string>();
+    for (const ev of estopSim.events) {
+      if (ev.timeMs <= estop.triggerAtMs + 60 && ev.kind === 'cylinder_start_retract') {
+        retractStartedSafelyBeforeCutoff.add(ev.componentId);
+      }
+    }
+
+    for (let i = cutoffIdx + 1; i < samples.length; i++) {
+      const prev = samples[i - 1];
+      const cur = samples[i];
+      for (const [cid, baseCyl] of Object.entries(baseSample.cylinders)) {
+        const curCyl = cur.cylinders[cid];
+        const prevCyl = prev.cylinders[cid];
+        if (!curCyl || !prevCyl) continue;
+
+        // Any positive outward motion > 5mm after cutoff is always unsafe
+        const extendingDelta = curCyl.positionMm - baseCyl.positionMm;
+        if (extendingDelta > POST_ESTOP_TOLERANCE_MM) {
+          return {
+            passed: false,
+            diagnostics: extraDiags,
+            reason: `E-stop failed: actuator ${cid} extended +${extendingDelta.toFixed(1)}mm after cutoff t=${cutoffMs}ms.`,
+          };
+        }
+
+        // Retracting motion > 5mm after cutoff is only permitted if it is a safe spring-return triggered by E-stop moving monotonically toward 0
+        const retractDelta = baseCyl.positionMm - curCyl.positionMm;
+        if (retractDelta > POST_ESTOP_TOLERANCE_MM) {
+          const safeReturn =
+            retractStartedSafelyBeforeCutoff.has(cid) &&
+            curCyl.positionMm <= prevCyl.positionMm + 0.05;
+          if (!safeReturn) {
+            return {
+              passed: false,
+              diagnostics: extraDiags,
+              reason: `E-stop failed: actuator ${cid} moved -${retractDelta.toFixed(1)}mm under active sequence motion after cutoff t=${cutoffMs}ms.`,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  return { passed: true, diagnostics: extraDiags };
 }
 
 export function verifyCircuitSequence(
   doc: CircuitDocument,
   assertion: SequenceAssertion,
 ): SequenceVerificationResult {
-  const { groups, totalDwellMs, totalMotionsPerCycle } = parseExpectedMotionGroups(assertion.expectedSequence);
-  const allowRepeat = assertion.allowRepeatCycles === true;
-  const minCycles = Math.max(1, assertion.minCycles ?? 1);
-  const defaultDuration = Math.max(
-    4000,
-    (groups.length * 1200 + totalDwellMs) * (allowRepeat ? Math.max(2, minCycles) : 1),
-  );
-  const durationMs = assertion.durationMs ?? Math.min(60_000, defaultDuration);
+  const durationMs = assertion.durationMs ?? 5000;
   const stepMs = assertion.stepMs ?? 10;
 
   const sim = simulateCircuit(doc, {
     durationMs,
     stepMs,
     inputs: assertion.inputs,
-    includeSamples: false,
-    ...(assertion.supplyPressureBar !== undefined ? { supplyPressureBar: assertion.supplyPressureBar } : {}),
-    ...(assertion.initialStateOverrides ? { initialStateOverrides: assertion.initialStateOverrides } : {}),
+    supplyPressureBar: assertion.supplyPressureBar,
+    initialStateOverrides: assertion.initialStateOverrides,
   });
 
-  const expected = assertion.expectedSequence;
-  const observed = sim.observedSequence;
+  const allDiagnostics: SimDiagnostic[] = [...sim.diagnostics];
+  const parsedSteps = parseExpectedSteps(assertion.expectedSequence);
+  const windows = buildMotionWindows(sim.events, sim.observedSequence);
 
+  let passed = sim.completed && !sim.diagnostics.some((d) => d.severity === 'error');
   let mismatchIndex: number | null = null;
-  let mismatchObsCursor = 0;
+  let failureSummary: string | undefined;
   let cyclesObserved = 0;
+  let cycleTimeMs: number | null = null;
 
-  if (groups.length === 0) {
-    if (observed.length > 0) mismatchIndex = 0;
-  } else if (!allowRepeat) {
-    let obsCursor = 0;
-    for (let gIdx = 0; gIdx < groups.length; gIdx++) {
-      const res = matchGroupAt(observed, obsCursor, groups[gIdx]);
-      if (!res.matched) {
-        mismatchIndex = gIdx;
-        mismatchObsCursor = obsCursor;
-        break;
+  if (!passed) {
+    failureSummary = sim.diagnostics
+      .filter((d) => d.severity === 'error')
+      .map((d) => `${d.code}: ${d.message}`)
+      .join(' | ');
+  }
+
+  const verifySingleCycle = (
+    startCursor: number,
+  ): { ok: boolean; nextCursor: number; cycleEndTimeMs: number | null; failIdx: number; reason?: string } => {
+    let cursor = startCursor;
+    let lastGroupWindows: MotionWindow[] = [];
+
+    for (let sIdx = 0; sIdx < parsedSteps.length; sIdx++) {
+      const step = parsedSteps[sIdx];
+      if (step.kind === 'wait') {
+        const nextMotionStep = parsedSteps.slice(sIdx + 1).find((p): p is Extract<ParsedExpectedStep, { kind: 'motions' }> => p.kind === 'motions');
+        if (lastGroupWindows.length > 0 && nextMotionStep && cursor < windows.length) {
+          const prevEnd = Math.max(...lastGroupWindows.map((w) => w.endTimeMs));
+          const nextStart = windows[cursor].startTimeMs;
+          const observedDwell = nextStart - prevEnd;
+          if (observedDwell < step.waitMs * 0.7) {
+            return {
+              ok: false,
+              nextCursor: cursor,
+              cycleEndTimeMs: null,
+              failIdx: sIdx,
+              reason: `Dwell step "${step.raw}" failed: expected >=${Math.round(step.waitMs * 0.7)}ms dwell before next motion, observed ${Math.round(observedDwell)}ms.`,
+            };
+          }
+        }
+        continue;
       }
-      obsCursor += groups[gIdx].tokens.length;
+
+      const need = step.tokens.length;
+      if (cursor + need > sim.observedSequence.length) {
+        return {
+          ok: false,
+          nextCursor: cursor,
+          cycleEndTimeMs: null,
+          failIdx: sIdx,
+          reason: `Step[${sIdx}] expected "${step.raw}", but circuit produced only ${sim.observedSequence.length} motion events (stalled or waiting on sensor/valve).`,
+        };
+      }
+
+      const slice = sim.observedSequence.slice(cursor, cursor + need);
+      const sliceWindows = windows.slice(cursor, cursor + need);
+      const expectedSorted = [...step.tokens].sort();
+      const observedSorted = [...slice].sort();
+
+      if (expectedSorted.join(',') !== observedSorted.join(',')) {
+        return {
+          ok: false,
+          nextCursor: cursor,
+          cycleEndTimeMs: null,
+          failIdx: sIdx,
+          reason: `Sequence mismatch at step[${sIdx}]: expected "${step.raw}", observed "${slice.join(',')}".`,
+        };
+      }
+
+      // Check true concurrency for simultaneous motion groups (e.g. A+B+)
+      if (need >= 2) {
+        const minStart = Math.min(...sliceWindows.map((w) => w.startTimeMs));
+        const maxStart = Math.max(...sliceWindows.map((w) => w.startTimeMs));
+        if (maxStart - minStart > 450) {
+          return {
+            ok: false,
+            nextCursor: cursor,
+            cycleEndTimeMs: null,
+            failIdx: sIdx,
+            reason: `Simultaneous step[${sIdx}] "${step.raw}" ran sequentially (${Math.round(maxStart - minStart)}ms skew > 450ms tolerance).`,
+          };
+        }
+      }
+
+      lastGroupWindows = sliceWindows;
+      cursor += need;
     }
-    if (mismatchIndex === null) {
-      if (obsCursor !== observed.length) {
-        mismatchIndex = groups.length;
-        mismatchObsCursor = obsCursor;
+
+    const cycleEndTimeMs =
+      lastGroupWindows.length > 0 ? Math.max(...lastGroupWindows.map((w) => w.endTimeMs)) : null;
+
+    return { ok: true, nextCursor: cursor, cycleEndTimeMs, failIdx: -1 };
+  };
+
+  if (passed) {
+    const motionCountPerCycle = parsedSteps.reduce(
+      (sum, st) => sum + (st.kind === 'motions' ? st.tokens.length : 0),
+      0,
+    );
+
+    if (assertion.allowRepeatCycles) {
+      let cursor = 0;
+      const minCycles = assertion.minCycles ?? 1;
+      while (cursor + motionCountPerCycle <= sim.observedSequence.length) {
+        const res = verifySingleCycle(cursor);
+        if (!res.ok) {
+          if (cyclesObserved === 0) {
+            passed = false;
+            mismatchIndex = res.failIdx;
+            failureSummary = res.reason;
+          }
+          break;
+        }
+        cyclesObserved++;
+        if (cyclesObserved === 1 && res.cycleEndTimeMs !== null) {
+          cycleTimeMs = res.cycleEndTimeMs;
+        }
+        cursor = res.nextCursor;
+      }
+
+      if (passed && cyclesObserved < minCycles) {
+        passed = false;
+        mismatchIndex = parsedSteps.length - 1;
+        failureSummary = `Expected at least ${minCycles} continuous cycle(s), observed ${cyclesObserved} (events: [${sim.observedSequence.join(', ')}]).`;
+      }
+    } else {
+      const res = verifySingleCycle(0);
+      if (!res.ok) {
+        passed = false;
+        mismatchIndex = res.failIdx;
+        failureSummary = res.reason;
+      } else if (sim.observedSequence.length > res.nextCursor) {
+        passed = false;
+        mismatchIndex = parsedSteps.length;
+        failureSummary = `Extra unexpected motion(s) occurred after expected sequence: [${sim.observedSequence.slice(res.nextCursor).join(', ')}].`;
       } else {
         cyclesObserved = 1;
+        cycleTimeMs = res.cycleEndTimeMs;
       }
     }
-  } else {
-    // Continuous / repeating mode: verify 1..K full cycles plus optional valid trailing prefix
-    let obsCursor = 0;
-    let groupStep = 0;
-    while (obsCursor < observed.length) {
-      const grp = groups[groupStep % groups.length];
-      const res = matchGroupAt(observed, obsCursor, grp);
-      if (res.matched) {
-        obsCursor += grp.tokens.length;
-        groupStep++;
-      } else if (res.partialOk && obsCursor + grp.tokens.length > observed.length) {
-        // Simulation window ended mid-step on a subsequent cycle; prefix is valid
-        break;
-      } else {
-        mismatchIndex = groupStep;
-        mismatchObsCursor = obsCursor;
-        break;
-      }
-    }
-    cyclesObserved = Math.floor(groupStep / groups.length);
-    if (mismatchIndex === null && cyclesObserved < minCycles) {
-      mismatchIndex = groupStep;
-      mismatchObsCursor = obsCursor;
-    }
-  }
-
-  // Measure first-cycle completion time
-  let cycleTimeMs: number | null = null;
-  const motionEvents = sim.events.filter(
-    (e) => e.kind === 'cylinder_extended' || e.kind === 'cylinder_retracted',
-  );
-  if (mismatchIndex === null && totalMotionsPerCycle > 0 && motionEvents.length >= totalMotionsPerCycle) {
-    const startAt = assertion.inputs.length > 0 ? Math.min(...assertion.inputs.map((i) => i.atMs)) : 0;
-    const endAt = motionEvents[totalMotionsPerCycle - 1].timeMs;
-    cycleTimeMs = Math.max(0, endAt - startAt);
-  }
-
-  const hasErrorDiagnostics = sim.diagnostics.some((d) => d.severity === 'error');
-  let passed = mismatchIndex === null && !hasErrorDiagnostics;
-  let failureSummary: string | undefined;
-
-  if (mismatchIndex !== null) {
-    if (allowRepeat && cyclesObserved < minCycles && observed.length < minCycles * totalMotionsPerCycle) {
-      failureSummary = `Expected at least ${minCycles} continuous cycle(s) of [${expected.join(', ')}], but only ${cyclesObserved} completed (observed: [${observed.join(', ')}]).`;
-    } else {
-      const expGroup = groups[mismatchIndex % Math.max(1, groups.length)];
-      const expToken = !allowRepeat && mismatchIndex >= groups.length ? '<end-of-cycle>' : (expGroup?.raw ?? '<end-of-cycle>');
-      const obsSlice = observed.slice(
-        Math.min(observed.length, mismatchObsCursor),
-        Math.min(observed.length, mismatchObsCursor + (expGroup?.tokens.length ?? 1)),
-      );
-      const obsToken = obsSlice.length > 0 ? obsSlice.join(',') : '<no-motion>';
-      failureSummary = `Sequence mismatch at step ${mismatchIndex}: expected "${expToken}", observed "${obsToken}".`;
-    }
-    if (sim.diagnostics.length > 0) {
-      failureSummary += ` Root cause: ${sim.diagnostics[0].code} — ${sim.diagnostics[0].message}`;
-    }
-  } else if (hasErrorDiagnostics) {
-    failureSummary = `Sequence matched motions, but simulation reported error diagnostic: ${sim.diagnostics[0].code} (${sim.diagnostics[0].message})`;
   }
 
   if (passed && assertion.maxCycleMs !== undefined && cycleTimeMs !== null && cycleTimeMs > assertion.maxCycleMs) {
     passed = false;
-    failureSummary = `Cycle time ${cycleTimeMs}ms exceeded maxCycleMs=${assertion.maxCycleMs}ms.`;
+    failureSummary = `Cycle completed in ${cycleTimeMs}ms, exceeding maxCycleMs=${assertion.maxCycleMs}ms.`;
   }
 
-  // Optional mid-cycle E-stop verification pass
   let eStopVerified: boolean | undefined;
   if (assertion.eStopCheck) {
-    const { label, triggerAtMs, expectNoFurtherMotionsAfterMs = 250 } = assertion.eStopCheck;
-    const estopSim = simulateCircuit(doc, {
-      durationMs,
-      stepMs,
-      inputs: [
-        ...assertion.inputs,
-        { label, action: 'hold', atMs: triggerAtMs },
-      ],
-      includeSamples: false,
-      ...(assertion.supplyPressureBar !== undefined ? { supplyPressureBar: assertion.supplyPressureBar } : {}),
-      ...(assertion.initialStateOverrides ? { initialStateOverrides: assertion.initialStateOverrides } : {}),
-    });
-
-    const lateMotions = estopSim.events.filter(
-      (e) =>
-        (e.kind === 'cylinder_extended' || e.kind === 'cylinder_retracted') &&
-        e.timeMs > triggerAtMs + expectNoFurtherMotionsAfterMs,
-    );
-
-    const expectedLimit = allowRepeat
-      ? Math.max(totalMotionsPerCycle, observed.length)
-      : totalMotionsPerCycle;
-    eStopVerified = lateMotions.length === 0 && estopSim.observedSequence.length < expectedLimit;
-
-    if (!eStopVerified) {
+    const eRes = evaluateEStopBehavior(doc, assertion, durationMs, stepMs);
+    for (const d of eRes.diagnostics) {
+      if (!allDiagnostics.some((x) => x.code === d.code && x.tick === d.tick)) {
+        allDiagnostics.push(d);
+      }
+    }
+    eStopVerified = eRes.passed;
+    if (!eRes.passed) {
       passed = false;
-      failureSummary = `E-stop "${label}" triggered at t=${triggerAtMs}ms failed to halt actuator cycle (observed ${estopSim.observedSequence.join(' ')}, ${lateMotions.length} motion(s) after grace window).`;
+      failureSummary = failureSummary ? `${failureSummary} | ${eRes.reason}` : eRes.reason;
     }
   }
 
   return {
     passed,
-    expectedSequence: expected,
-    observedSequence: observed,
+    expectedSequence: assertion.expectedSequence,
+    observedSequence: sim.observedSequence,
     mismatchIndex,
     cycleTimeMs,
     cyclesObserved,
-    diagnostics: sim.diagnostics,
-    ...(failureSummary ? { failureSummary } : {}),
-    ...(eStopVerified !== undefined ? { eStopVerified } : {}),
+    eStopVerified,
+    failureSummary,
+    diagnostics: allDiagnostics,
+    events: sim.events,
+    finalState: sim.finalState,
   };
 }

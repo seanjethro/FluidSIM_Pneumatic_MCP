@@ -13,11 +13,12 @@ import {
   encodeCtContainer,
   verifyCtPayloadLinearBounds,
 } from '../codec/ctBinaryCodec';
-import { verifyCtTextInvariants, verifyCtVisualLayoutInvariants, type PreservedCtSections } from '../codec/ctTextCodec';
-import type { CircuitDocument } from '../contracts/circuit';
-import { EngineeringError } from '../contracts/errors';
-import { generateCircuitFromSpec } from '../authoring/specGenerator';
-import { applyCircuitPatch } from '../authoring/patchEngine';
+import type { PreservedCtSections } from '../codec/ctAst';
+import { verifyCtTextInvariants, verifyCtVisualLayoutInvariants } from '../codec/ctInvariants';
+import type { CircuitDocument } from '../core/circuit';
+import { EngineeringError } from '../core/errors';
+import { generateCircuitFromSpec } from '../workflows/specGenerator';
+import { applyCircuitPatch } from '../workflows/patchWorkflow';
 import { validateCircuitStatic } from '../simulator/validator';
 import { simulateCircuit } from '../simulator/simulator';
 import { verifyCircuitSequence } from '../simulator/sequenceVerifier';

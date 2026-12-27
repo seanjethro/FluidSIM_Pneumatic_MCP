@@ -1,10 +1,11 @@
 /**
- * Canonical IR Topology Lowering & D4 Orientation Normalization (Level 2a — src/ir/).
+ * Canonical IR Topology Lowering & D4 Orientation Normalization (Level 2 — src/ir/).
  *
- * Lives strictly below codec, layout, and simulator so there are ZERO layer cycles.
- * Lowers named nets[] into 3-gate T-junction trees and inline portTerminators into
- * synthetic terminator nodes/edges while preventing duplicate endpoints, double-wiring
- * conflicts, and stale mirror/flipped orientation drift.
+ * Lives strictly below routing, layout, codec, and simulator so there are ZERO layer cycles.
+ * - Lowers named `nets[]` into deduplicated 3-gate T-junction trees
+ * - Expands inline `portTerminators` into synthetic terminator nodes/edges
+ * - Provides `lowerPortFanoutToJunctions` for single-wire-per-port enforcement
+ * - Normalizes D4 orientation (`rotationDeg` / `mirror` / `flipped`) consistently
  */
 
 import type {
@@ -13,12 +14,13 @@ import type {
   ConnectionEdge,
   PortRef,
   PortTerminatorType,
-} from '../contracts/circuit';
+} from '../core/circuit';
 import {
   flippedCodeToMirror,
   mirrorToFlippedCode,
   normalizeRotationDeg,
-} from '../contracts/d4Transform';
+} from '../core/d4Transform';
+import { isForbiddenProtoKey } from '../core/safeMap';
 
 export interface NormalizedCircuitView {
   /** Expanded graph ready for validator, simulator, layout, and `.ct` emission. */
@@ -27,12 +29,6 @@ export interface NormalizedCircuitView {
   inlineTerminators: Map<string, PortTerminatorType>;
   /** Set of synthetic component IDs synthesized from `nets[]` or `portTerminators`. */
   syntheticComponentIds: Set<string>;
-}
-
-const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-export function isForbiddenProtoKey(key: string): boolean {
-  return FORBIDDEN_PROTO_KEYS.has(key);
 }
 
 function makeUniqueId(base: string, used: Set<string>): string {
@@ -51,7 +47,7 @@ function portKey(ref: PortRef): string {
 
 /**
  * Normalizes a single ComponentNode's D4 orientation fields consistently.
- * Fixes v2 bug where `mirror: 'none'` kept stale `flipped: true`.
+ * Fixes legacy drift where `mirror: 'none'` kept stale `flipped: true`.
  */
 export function normalizeComponentOrientation(comp: ComponentNode): ComponentNode {
   const rot = normalizeRotationDeg(comp.rotationDeg ?? comp.layout?.rotationDeg ?? 0);
@@ -84,10 +80,11 @@ export function normalizeComponentOrientation(comp: ComponentNode): ComponentNod
 
 export function normalizeCircuitTopology(
   doc: CircuitDocument,
-  options?: { expandTerminators?: boolean; expandNets?: boolean },
+  options?: { expandTerminators?: boolean; expandNets?: boolean; preserveNetsOnDocument?: boolean },
 ): NormalizedCircuitView {
   const expandTerminators = options?.expandTerminators ?? true;
   const expandNets = options?.expandNets ?? true;
+  const preserveNetsOnDocument = options?.preserveNetsOnDocument ?? false;
 
   const components: ComponentNode[] = doc.components.map(normalizeComponentOrientation);
   const connections: ConnectionEdge[] = doc.connections.map((e) => ({
@@ -112,8 +109,6 @@ export function normalizeCircuitTopology(
     existingEdgeKeySet.add(edgeKey(e.from, e.to));
   }
 
-  // Collect all ports belonging to declared nets first so inline portTerminators
-  // never double-wire a port already participating in a net!
   const netPortKeys = new Set<string>();
   if (expandNets && doc.nets) {
     for (const net of doc.nets) {
@@ -123,10 +118,48 @@ export function normalizeCircuitTopology(
     }
   }
 
-  // 1. Expand named shared nets[] FIRST into deduplicated 3-gate binary T-junction trees
+  // 1. Expand named shared nets[] FIRST into deduplicated 3-gate binary T-junction trees (strictly idempotent)
   if (expandNets && doc.nets && doc.nets.length > 0) {
+    const prevLayoutById = new Map<string, ComponentNode['layout']>();
+    for (const c of components) {
+      if (c.layout) prevLayoutById.set(c.id, c.layout);
+    }
+    const activeNetIds = new Set(doc.nets.map((n) => n.id));
+    const removedSynIds = new Set<string>();
+    for (let i = components.length - 1; i >= 0; i--) {
+      const c = components[i];
+      const meta = c.rawMetadata;
+      if (
+        meta &&
+        (meta._syntheticNetJunction === true || meta._syntheticNetTerminator === true) &&
+        typeof meta._netId === 'string' &&
+        activeNetIds.has(meta._netId)
+      ) {
+        removedSynIds.add(c.id);
+        usedCompIds.delete(c.id);
+        components.splice(i, 1);
+      }
+    }
+    if (removedSynIds.size > 0 || connections.some((e) => e.netId && activeNetIds.has(e.netId))) {
+      for (let i = connections.length - 1; i >= 0; i--) {
+        const e = connections[i];
+        if (
+          (e.netId && activeNetIds.has(e.netId)) ||
+          removedSynIds.has(e.from.componentId) ||
+          removedSynIds.has(e.to.componentId)
+        ) {
+          connections.splice(i, 1);
+        }
+      }
+      usedEdgeIds.clear();
+      existingEdgeKeySet.clear();
+      for (const e of connections) {
+        usedEdgeIds.add(e.id);
+        existingEdgeKeySet.add(edgeKey(e.from, e.to));
+      }
+    }
+
     for (const net of doc.nets) {
-      // Deduplicate identical endpoints inside the same net
       const seenEp = new Set<string>();
       const allEndpoints: PortRef[] = [];
       for (const ep of net.endpoints) {
@@ -143,10 +176,12 @@ export function normalizeCircuitTopology(
           if (termType !== 'exhaust_silencer' && termType !== 'blind_plug') continue;
           const synId = makeUniqueId(`__NETTERM_${net.id}_${tIdx + 1}`, usedCompIds);
           syntheticComponentIds.add(synId);
+          const prevLayout = prevLayoutById.get(synId);
           components.push({
             id: synId,
             type: termType,
             params: {},
+            ...(prevLayout ? { layout: prevLayout } : {}),
             rawMetadata: { _syntheticNetTerminator: true, _netId: net.id },
           });
           allEndpoints.push({ componentId: synId, port: '1' });
@@ -155,8 +190,6 @@ export function normalizeCircuitTopology(
 
       if (allEndpoints.length < 2) continue;
 
-      // Remove direct explicit edges between two endpoints of this net so lowering
-      // never double-wires endpoints into both the direct edge and the T-junction tree.
       if (allEndpoints.length >= 3) {
         for (let idx = connections.length - 1; idx >= 0; idx--) {
           const e = connections[idx];
@@ -191,10 +224,12 @@ export function normalizeCircuitTopology(
         const jId = makeUniqueId(`__NETJ_${net.id}_${i + 1}`, usedCompIds);
         syntheticComponentIds.add(jId);
         jIds.push(jId);
+        const prevLayout = prevLayoutById.get(jId);
         components.push({
           id: jId,
           type: junctionType,
           params: {},
+          ...(prevLayout ? { layout: prevLayout } : {}),
           rawMetadata: {
             _syntheticNetJunction: true,
             _netId: net.id,
@@ -280,7 +315,7 @@ export function normalizeCircuitTopology(
   const { nets: _materializedNets, ...docWithoutNets } = doc;
   const outDoc: CircuitDocument = {
     ...docWithoutNets,
-    ...(!expandNets && _materializedNets ? { nets: _materializedNets } : {}),
+    ...((!expandNets || preserveNetsOnDocument) && _materializedNets ? { nets: _materializedNets } : {}),
     components,
     connections,
   };
@@ -289,5 +324,95 @@ export function normalizeCircuitTopology(
     document: outDoc,
     inlineTerminators,
     syntheticComponentIds,
+  };
+}
+
+/**
+ * Lowers any multi-wire port fanout (degree > 1) into explicit 3-gate
+ * `pneumatic_junction` / `electrical_junction` chains so layout, wire routing,
+ * and FluidSIM `.ct` emission share an identical single-wire-per-port graph.
+ */
+export function lowerPortFanoutToJunctions(doc: CircuitDocument): {
+  document: CircuitDocument;
+  autoJunctionIds: Set<string>;
+} {
+  const components = doc.components.map((c) => ({ ...c, params: { ...c.params } }));
+  const connections = doc.connections.map((e) => ({
+    ...e,
+    from: { ...e.from },
+    to: { ...e.to },
+    ...(e.waypoints ? { waypoints: e.waypoints.map((w) => ({ ...w })) } : {}),
+  }));
+
+  const usedCompIds = new Set<string>(components.map((c) => c.id));
+  const usedEdgeIds = new Set<string>(connections.map((e) => e.id));
+  const compById = new Map(components.map((c) => [c.id, c]));
+  const autoJunctionIds = new Set<string>();
+
+  const incident = new Map<string, Array<{ idx: number; end: 'from' | 'to' }>>();
+  connections.forEach((e, idx) => {
+    const kFrom = portKey(e.from);
+    const lFrom = incident.get(kFrom) ?? [];
+    lFrom.push({ idx, end: 'from' });
+    incident.set(kFrom, lFrom);
+
+    const kTo = portKey(e.to);
+    const lTo = incident.get(kTo) ?? [];
+    lTo.push({ idx, end: 'to' });
+    incident.set(kTo, lTo);
+  });
+
+  for (const [pk, refs] of incident.entries()) {
+    if (refs.length <= 1) continue;
+    const colon = pk.lastIndexOf(':');
+    const compId = pk.slice(0, colon);
+    const portName = pk.slice(colon + 1);
+    const host = compById.get(compId);
+    const domain = connections[refs[0].idx].domain;
+    const jType = domain === 'electrical' ? 'electrical_junction' : 'pneumatic_junction';
+
+    let upstream: PortRef = { componentId: compId, port: portName };
+    for (let k = 0; k < refs.length - 1; k++) {
+      const jId = makeUniqueId(`__FANOUT_${compId}_${portName}_${k + 1}`, usedCompIds);
+      autoJunctionIds.add(jId);
+      const jNode: ComponentNode = {
+        id: jId,
+        type: jType,
+        ...(host?.group ? { group: host.group } : {}),
+        params: {},
+        rawMetadata: {
+          _autoFanoutJunction: true,
+          _fanoutOwner: pk,
+          _fanoutIndex: k,
+        },
+      };
+      components.push(jNode);
+      compById.set(jId, jNode);
+
+      const bridgeId = makeUniqueId(`__E_FANOUT_${compId}_${portName}_${k + 1}`, usedEdgeIds);
+      connections.push({
+        id: bridgeId,
+        from: upstream,
+        to: { componentId: jId, port: '1' },
+        domain,
+        rawMetadata: { _autoFanoutBridge: true, _fanoutOwner: pk },
+      });
+
+      const ref = refs[k];
+      connections[ref.idx][ref.end] = { componentId: jId, port: '3' };
+      upstream = { componentId: jId, port: '2' };
+    }
+
+    const lastRef = refs[refs.length - 1];
+    connections[lastRef.idx][lastRef.end] = upstream;
+  }
+
+  return {
+    document: {
+      ...doc,
+      components,
+      connections,
+    },
+    autoJunctionIds,
   };
 }

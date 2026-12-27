@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { CircuitDocument } from '../contracts/circuit';
-import { applyCircuitPatch } from '../authoring/patchEngine';
-import { autoLayoutCircuit } from '../authoring/layoutRouter';
-import { generateCircuitFromSpec } from '../authoring/specGenerator';
-import { EngineeringError } from '../contracts/errors';
-import { getCatalogComponent } from '../catalog/pneumatics45';
+import type { CircuitDocument } from '../core/circuit';
+import { applyCircuitPatch } from '../workflows/patchWorkflow';
+import { autoLayoutCircuit } from '../layout/layoutRouter';
+import { generateCircuitFromSpec } from '../workflows/specGenerator';
+import { EngineeringError } from '../core/errors';
+import { getCatalogComponent } from '../registry/fluidsim45Registry';
 
 function blankDoc(): CircuitDocument {
   return {

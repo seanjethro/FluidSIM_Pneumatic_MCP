@@ -6,10 +6,10 @@ import path from 'node:path';
 import { WorkspaceGuard } from '../safety/workspaceGuard';
 import { enforceToolPolicy } from '../safety/policyCatalog';
 import { parseAccessMode } from '../safety/accessMode';
-import { EngineeringError } from '../contracts/errors';
-import { assertPayloadBudget, paginateWithBudget } from '../contracts/pagination';
+import { EngineeringError } from '../core/errors';
+import { assertPayloadBudget, paginateWithBudget } from '../core/pagination';
 import { saveCircuitWithPostcondition } from '../mcp/tools/context';
-import { generateCircuitFromSpec } from '../authoring/specGenerator';
+import { generateCircuitFromSpec } from '../workflows/specGenerator';
 
 test('WorkspaceGuard blocks path traversal, absolute escapes, and disallowed extensions', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fsim-guard-'));

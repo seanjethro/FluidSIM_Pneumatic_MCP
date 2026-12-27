@@ -4,14 +4,14 @@ import {
   PNEUMATICS_45_CATALOG,
   searchCatalog,
   type CatalogSearchFilter,
-} from '../../catalog/pneumatics45';
-import { paginateWithBudget } from '../../contracts/pagination';
+} from '../../registry/fluidsim45Registry';
+import { paginateWithBudget } from '../../core/pagination';
 import { getGoldenFixtureStatus } from '../../codec/ctDetector';
 import { parseCircuitBuffer } from '../../codec/ctParser';
 import { serializeCircuitDocument } from '../../codec/ctSerializer';
 import { verifyCodecRoundtrip } from '../../codec/ctRoundtripGuard';
 import { validateCircuitStatic } from '../../simulator/validator';
-import { generateCircuitFromSpec } from '../../authoring/specGenerator';
+import { generateCircuitFromSpec } from '../../workflows/specGenerator';
 
 export function handleWorkspaceStatus(
   ctx: McpToolContext,

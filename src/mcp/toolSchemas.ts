@@ -1,16 +1,16 @@
 import { z } from 'zod';
 
 const portRefSchema = z.object({
-  componentId: z.string().min(1).describe('Component ID (e.g. "V_A", "CYL_A").'),
-  port: z.string().min(1).describe('ISO 1219 or IEC port name (e.g. "1", "2", "4", "14", "A", "A1", "1v").'),
+  componentId: z.string().min(1).max(256).describe('Component ID (e.g. "V_A", "CYL_A").'),
+  port: z.string().min(1).max(64).describe('ISO 1219 or IEC port name (e.g. "1", "2", "4", "14", "A", "A1", "1v").'),
 });
 
 const distanceMarkerSchema = z.object({
-  label: z.string().min(1).describe('Sensor marker label (e.g. "a0", "a1").'),
-  positionMm: z.number().min(0).describe('Stroke position in mm (or angle in degrees for swivel_drive).'),
-  toleranceMm: z.number().positive().optional().describe('Detection window in mm or deg (default 2).'),
-  beginMm: z.number().min(0).optional().describe('Optional FluidSIM 4.5 distance-rule begin position in mm/deg.'),
-  endMm: z.number().min(0).optional().describe('Optional FluidSIM 4.5 distance-rule end position in mm/deg.'),
+  label: z.string().min(1).max(128).describe('Sensor marker label (e.g. "a0", "a1").'),
+  positionMm: z.number().min(0).max(5000).describe('Stroke position in mm (or angle in degrees for swivel_drive).'),
+  toleranceMm: z.number().positive().max(1000).optional().describe('Detection window in mm or deg (default 2).'),
+  beginMm: z.number().min(0).max(5000).optional().describe('Optional FluidSIM 4.5 distance-rule begin position in mm/deg.'),
+  endMm: z.number().min(0).max(5000).optional().describe('Optional FluidSIM 4.5 distance-rule end position in mm/deg.'),
 });
 
 const actuationSideSchema = z.object({
@@ -25,7 +25,7 @@ const actuationSideSchema = z.object({
     'solenoid',
     'spring',
   ]),
-  label: z.string().optional().describe('Binding label for solenoid (Y1/-1M1), roller (a1), or pushbutton (S1).'),
+  label: z.string().max(128).optional().describe('Binding label for solenoid (Y1/-1M1), roller (a1), or pushbutton (S1).'),
   manualOverride: z.boolean().optional().describe('Composite actuation: manual override button alongside solenoid/pilot.'),
   internalPilot: z.boolean().optional().describe('Composite actuation: internally servo-piloted solenoid.'),
   springReturn: z.boolean().optional().describe('Composite actuation: combined mechanical spring + pneumatic_spring return.'),
@@ -36,8 +36,8 @@ const actuationSideSchema = z.object({
  * OpenAPI 3.0 tool schemas (zero `propertyNames`, zero `oneOf`/`anyOf`, zero union `type` arrays).
  */
 const paramEntrySchema = z.object({
-  key: z.string().min(1).describe('Parameter key from catalog_search (e.g. "strokeMm", "normallyOpen").'),
-  valueString: z.string().optional().describe('String value if parameter is string/enum.'),
+  key: z.string().min(1).max(128).describe('Parameter key from catalog_search (e.g. "strokeMm", "normallyOpen").'),
+  valueString: z.string().max(4096).optional().describe('String value if parameter is string/enum.'),
   valueNumber: z.number().optional().describe('Numeric value if parameter is number.'),
   valueBoolean: z.boolean().optional().describe('Boolean value if parameter is boolean.'),
 });
@@ -67,16 +67,16 @@ const mirrorEnumSchema = z.enum(['none', 'horizontal', 'vertical', 'both']);
 const portTerminatorEnumSchema = z.enum(['exhaust_silencer', 'blind_plug', 'none']);
 
 const portTerminatorEntrySchema = z.object({
-  port: z.string().min(1).describe('Port name (e.g. "3", "5", "4").'),
-  terminator: z.enum(['exhaust_silencer', 'blind_plug']).describe('Inline FluidSIM port terminator: exhaust_silencer (EX3) or blind_plug (EX4).'),
+  port: z.string().min(1).max(64).describe('Port name (e.g. "3", "5", "4").'),
+  terminator: z.enum(['exhaust_silencer', 'blind_plug']).describe('Inline FluidSIM port terminator: exhaust_silencer (EX3) or blind_plug (EX1+closed).'),
 });
 
 const circuitNetSchema = z.object({
-  id: z.string().min(1).describe('Unique net ID (e.g. "NET_SUPPLY_6BAR", "NET_EXH_BUS", "NET_24V").'),
-  name: z.string().optional().describe('Optional display name for this net.'),
+  id: z.string().min(1).max(256).describe('Unique net ID (e.g. "NET_SUPPLY_6BAR", "NET_EXH_BUS", "NET_24V").'),
+  name: z.string().max(256).optional().describe('Optional display name for this net.'),
   domain: z.enum(['pneumatic', 'electrical']).default('pneumatic').describe('Net domain ("pneumatic" or "electrical").'),
-  endpoints: z.array(portRefSchema).min(2).describe('All component ports joined on this net; lowered into clean 3-gate T-junction trees automatically.'),
-  terminators: z.array(z.enum(['exhaust_silencer', 'blind_plug'])).optional().describe('Optional net-level terminators.'),
+  endpoints: z.array(portRefSchema).min(2).max(200).describe('All component ports joined on this net; lowered into clean 3-gate T-junction trees automatically.'),
+  terminators: z.array(z.enum(['exhaust_silencer', 'blind_plug'])).max(16).optional().describe('Optional net-level terminators.'),
 });
 
 /**
@@ -84,33 +84,37 @@ const circuitNetSchema = z.object({
  * at runtime while the published JSON Schema exposes only Gemini-compliant fields.
  */
 const componentNodeSchema = z.looseObject({
-  id: z.string().min(1).describe('Unique component ID.'),
-  type: z.string().min(1).describe('Catalog componentType from catalog_search.'),
-  label: z.string().optional().describe('Engineering label (A, K1, Y1, S1, a1, -1M1).'),
-  sectionLabel: z.string().optional().describe('Optional schematic group/section heading above this branch (e.g. "Lifting Module", "Ejecting").'),
-  group: z.string().optional().describe('Optional logical branch/column grouping tag for schematic layout.'),
+  id: z.string().min(1).max(256).describe('Unique component ID.'),
+  type: z.string().min(1).max(128).describe('Catalog componentType from catalog_search.'),
+  label: z.string().max(256).optional().describe('Engineering label (A, K1, Y1, S1, a1, -1M1).'),
+  sectionLabel: z.string().max(256).optional().describe('Optional schematic group/section heading above this branch (e.g. "Lifting Module", "Ejecting").'),
+  group: z.string().max(256).optional().describe('Optional logical branch/column grouping tag for schematic layout.'),
   rotationDeg: z.number().int().optional().describe('Schematic orientation in degrees (CCW): 0, 90, 180, or 270.'),
   mirror: mirrorEnumSchema.optional().describe('D4 mirror reflection: none, horizontal (X), vertical (Y), or both (180-deg flip).'),
   flipped: z.number().int().min(0).max(3).optional().describe('FluidSIM 4.5 native FLIPPED bitmask (0=none, 1=H, 2=V, 3=both).'),
   paramsJson: z
     .string()
+    .max(8192)
     .optional()
     .describe('Optional JSON object string of component parameters, e.g. \'{"strokeMm":100,"normallyOpen":true}\'.'),
   paramsList: z
     .array(paramEntrySchema)
+    .max(64)
     .optional()
     .describe('Optional typed key/value parameter entries.'),
   portTerminatorsJson: z
     .string()
+    .max(4096)
     .optional()
-    .describe('Optional JSON object string of inline port terminators, e.g. \'{"3":"silencer","5":"silencer"}\'.'),
+    .describe('Optional JSON object string of inline port terminators, e.g. \'{"3":"exhaust_silencer","5":"exhaust_silencer"}\'.'),
   portTerminatorsList: z
     .array(portTerminatorEntrySchema)
+    .max(16)
     .optional()
     .describe('Optional typed list of inline port terminators (silencer / plug).'),
   leftActuation: actuationSideSchema.optional(),
   rightActuation: actuationSideSchema.optional(),
-  distanceRule: z.array(distanceMarkerSchema).optional(),
+  distanceRule: z.array(distanceMarkerSchema).max(64).optional(),
 });
 
 const componentPatchFieldsSchema = z.looseObject({
@@ -274,28 +278,30 @@ export const circuitCreateInputShape = {
 };
 
 export const circuitBuildInputShape = {
-  path: z.string().min(1).describe('Target workspace-relative circuit file path (.ct or .fsim.json).'),
-  title: z.string().min(1).describe('Circuit schematic title.'),
+  path: z.string().min(1).max(256).describe('Target workspace-relative circuit file path (.ct or .fsim.json).'),
+  title: z.string().min(1).max(4096).describe('Circuit schematic title.'),
   sheetSize: sheetSizeEnumSchema.default('DIN_A3_LANDSCAPE').describe('Drawing sheet preset (DIN_A4_LANDSCAPE, DIN_A3_LANDSCAPE, etc.).'),
   sheetDomain: sheetDomainEnumSchema.optional().describe('Set "pneumatic-only" if solenoids are wired on an external electrical sheet.'),
   allowExternalElectricalSheet: z.boolean().optional(),
-  components: z.array(componentNodeSchema).min(1).describe('Complete list of components (supports mirror, rotationDeg, sectionLabel, group, portTerminators).'),
+  components: z.array(componentNodeSchema).min(1).max(500).describe('Complete list of components (supports mirror, rotationDeg, sectionLabel, group, portTerminators).'),
   connections: z
     .array(
       z.object({
-        id: z.string().optional(),
+        id: z.string().max(256).optional(),
         from: portRefSchema,
         to: portRefSchema,
       }),
     )
+    .max(1000)
     .optional()
     .describe('Optional point-to-point connections.'),
   nets: z
     .array(circuitNetSchema)
+    .max(200)
     .optional()
     .describe('Optional named multi-port nets (automatically lowered into clean 3-gate T-junction trees).'),
   autoLayout: z.boolean().default(true).describe('Automatically compute DIN ISO 1219 layout and channel-allocated orthogonal wires.'),
-  overwrite: z.boolean().default(true).describe('Overwrite existing file at path (default true).'),
+  overwrite: z.boolean().default(false).describe('Overwrite existing file at path (default false).'),
 };
 
 export const circuitCloneInputShape = {
@@ -317,30 +323,32 @@ export const circuitDeleteInputShape = {
 };
 
 export const circuitApplyPatchInputShape = {
-  path: z.string().min(1).describe('Workspace-relative circuit file path.'),
-  operations: z.array(patchOpSchema).min(1).describe('Ordered transactional batch of patch operations.'),
+  path: z.string().min(1).max(256).describe('Workspace-relative circuit file path.'),
+  operations: z.array(patchOpSchema).min(1).max(200).describe('Ordered transactional batch of patch operations.'),
   backup: z.boolean().optional().describe('Create .bak before overwriting.'),
   dryRun: z.boolean().optional().describe('If true, preflight + validate in memory without writing to disk.'),
 };
 
 export const circuitGenerateFromSpecInputShape = {
-  path: z.string().min(1).describe('Target relative circuit file path inside workspace.'),
-  title: z.string().optional(),
+  path: z.string().min(1).max(256).describe('Target relative circuit file path inside workspace.'),
+  title: z.string().max(4096).optional(),
   sheetSize: sheetSizeEnumSchema.optional().describe('Drawing sheet preset (default DIN_A4_LANDSCAPE).'),
   actuators: z
     .array(
       z.object({
-        label: z.string().min(1),
+        label: z.string().min(1).max(128),
         type: z.enum(['double-acting', 'single-acting']).optional(),
         strokeMm: z.number().min(5).max(2000).optional(),
         throttles: z.boolean().optional(),
         throttleOpeningPct: z.number().min(0).max(100).optional(),
       }),
     )
-    .min(1),
-  sequence: z
-    .array(z.string().min(2))
     .min(1)
+    .max(50),
+  sequence: z
+    .array(z.string().min(2).max(256))
+    .min(1)
+    .max(200)
     .describe('Target motion sequence, e.g. ["A+", "B+", "B-", "A-"], simultaneous "A+B+", or dwell "WAIT:500ms".'),
   controlMethod: z.enum([
     'direct',
@@ -351,6 +359,7 @@ export const circuitGenerateFromSpecInputShape = {
   startMode: z.enum(['single-cycle', 'continuous']).default('single-cycle'),
   includeEStop: z.boolean().default(false),
   verifySequence: z.boolean().default(true).describe('Run static validation + sequence simulation immediately.'),
+  overwrite: z.boolean().default(false).describe('Overwrite existing file at path (default false).'),
 };
 
 export const circuitAutoLayoutInputShape = {
@@ -366,8 +375,8 @@ export const circuitValidateInputShape = {
 };
 
 export const circuitSimulateInputShape = {
-  path: z.string().min(1).describe('Workspace-relative circuit file path.'),
-  inputs: z.array(simInputEventSchema).default([]),
+  path: z.string().min(1).max(256).describe('Workspace-relative circuit file path.'),
+  inputs: z.array(simInputEventSchema).max(200).default([]),
   durationMs: z.number().min(2).max(60000).default(5000),
   stepMs: z.number().min(2).max(100).default(10),
   includeSamples: z.boolean().default(false),
@@ -377,22 +386,24 @@ export const circuitSimulateInputShape = {
   timeFactor: z.number().min(0.1).max(100).optional().describe('Slow-motion playback factor metadata (e.g. 1=real-time, 5=1:5 slow motion).'),
   initialStateOverridesJson: z
     .string()
+    .max(16384)
     .optional()
     .describe('Optional JSON object string with non-destructive initial settings: cylinderPositionsMm, detentStates, timerElapsedMs, counterCounts.'),
   initialSnapshotJson: z
     .string()
+    .max(262144)
     .optional()
     .describe('Optional JSON snapshot returned by a prior call to resume single-step/paused execution.'),
   includeSnapshot: z.boolean().default(false).describe('Return resumable snapshot in output for single-step/pause-resume workflows.'),
-  cursor: z.string().optional().describe('Pagination cursor over event timeline.'),
+  cursor: z.string().max(128).optional().describe('Pagination cursor over event timeline.'),
   limit: z.number().int().min(1).max(500).optional().describe('Max timeline events returned.'),
   maxBytes: z.number().int().min(512).max(262144).optional(),
 };
 
 export const circuitVerifySequenceInputShape = {
-  path: z.string().min(1).describe('Workspace-relative circuit file path.'),
-  expectedSequence: z.array(z.string().min(2)).min(1),
-  inputs: z.array(simInputEventSchema).min(1),
+  path: z.string().min(1).max(256).describe('Workspace-relative circuit file path.'),
+  expectedSequence: z.array(z.string().min(2).max(256)).min(1).max(200),
+  inputs: z.array(simInputEventSchema).min(1).max(200),
   durationMs: z.number().min(50).max(60000).optional(),
   stepMs: z.number().min(2).max(100).default(10),
   supplyPressureBar: z.number().min(0.5).max(12).optional().describe('Operating supply pressure override in bar (default 6.0).'),

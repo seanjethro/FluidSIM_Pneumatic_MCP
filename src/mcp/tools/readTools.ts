@@ -1,11 +1,12 @@
 import type { McpToolContext } from './context';
 import { loadCircuitFromWorkspace } from './context';
-import { getCatalogComponent } from '../../catalog/pneumatics45';
+import { getCatalogComponent } from '../../registry/fluidsim45Registry';
 import { validateCircuitStatic } from '../../simulator/validator';
-import { collectCtVisualFindings } from '../../authoring/postconditionVerifier';
-import { renderCircuitToSvg } from '../../codec/ctSvgRenderer';
-import { assertPayloadBudget, paginateWithBudget } from '../../contracts/pagination';
-import type { ComponentCategory, Domain } from '../../contracts/catalog';
+import { collectCtVisualFindings } from '../../workflows/postconditionVerifier';
+import { renderCircuitToSvg } from '../../workflows/svgRenderer';
+import { assertPayloadBudget, paginateWithBudget } from '../../core/pagination';
+import type { ComponentCategory, Domain } from '../../core/catalog';
+import { createNullProtoRecord, hasOwn } from '../../core/safeMap';
 
 export function handleCircuitInspect(ctx: McpToolContext, args: { path: string }) {
   const { document, relativePath } = loadCircuitFromWorkspace(ctx, args.path);
@@ -17,7 +18,7 @@ export function handleCircuitInspect(ctx: McpToolContext, args: { path: string }
     document.metadata.sheetHeightMm,
   );
 
-  const countsByCategory: Record<string, number> = {};
+  const countsByCategory: Record<string, number> = createNullProtoRecord();
   const actuators: Array<{
     id: string;
     label?: string;
@@ -228,15 +229,15 @@ export function handleCircuitExportNetlist(
 export function handleCircuitGetLabelMap(ctx: McpToolContext, args: { path: string }) {
   const { document, relativePath } = loadCircuitFromWorkspace(ctx, args.path);
 
-  const distanceRules: Record<string, { cylinderId: string; positionMm: number; boundSwitches: string[] }> = {};
-  const coils: Record<string, { coilIds: string[]; boundContacts: string[] }> = {};
-  const solenoids: Record<string, { solenoidIds: string[]; boundValves: string[] }> = {};
+  const distanceRules = createNullProtoRecord<{ cylinderId: string; positionMm: number; boundSwitches: string[] }>();
+  const coils = createNullProtoRecord<{ coilIds: string[]; boundContacts: string[] }>();
+  const solenoids = createNullProtoRecord<{ solenoidIds: string[]; boundValves: string[] }>();
   const brokenBindings: Array<{ kind: string; componentId: string; label: string; reason: string }> = [];
 
   for (const c of document.components) {
     if (c.distanceRule) {
       for (const m of c.distanceRule) {
-        if (distanceRules[m.label]) {
+        if (hasOwn(distanceRules, m.label)) {
           brokenBindings.push({
             kind: 'duplicate_distance_rule',
             componentId: c.id,
@@ -260,7 +261,7 @@ export function handleCircuitGetLabelMap(ctx: McpToolContext, args: { path: stri
       c.type === 'electrical_counter'
     ) {
       if (c.label) {
-        if (!coils[c.label]) coils[c.label] = { coilIds: [], boundContacts: [] };
+        if (!hasOwn(coils, c.label)) coils[c.label] = { coilIds: [], boundContacts: [] };
         coils[c.label].coilIds.push(c.id);
         if (coils[c.label].coilIds.length > 1) {
           brokenBindings.push({
@@ -274,7 +275,7 @@ export function handleCircuitGetLabelMap(ctx: McpToolContext, args: { path: stri
     }
 
     if (c.type === 'valve_solenoid' && c.label) {
-      if (!solenoids[c.label]) solenoids[c.label] = { solenoidIds: [], boundValves: [] };
+      if (!hasOwn(solenoids, c.label)) solenoids[c.label] = { solenoidIds: [], boundValves: [] };
       solenoids[c.label].solenoidIds.push(c.id);
     }
   }
@@ -285,7 +286,7 @@ export function handleCircuitGetLabelMap(ctx: McpToolContext, args: { path: stri
       c.type === 'limit_switch_nc' ||
       c.type === 'proximity_switch_magnetic'
     ) {
-      if (c.label && distanceRules[c.label]) {
+      if (c.label && hasOwn(distanceRules, c.label)) {
         distanceRules[c.label].boundSwitches.push(c.id);
       } else {
         brokenBindings.push({
@@ -300,7 +301,7 @@ export function handleCircuitGetLabelMap(ctx: McpToolContext, args: { path: stri
     for (const side of [c.leftActuation, c.rightActuation]) {
       if (!side) continue;
       if (side.type === 'roller' || side.type === 'idle_return_roller') {
-        if (side.label && distanceRules[side.label]) {
+        if (side.label && hasOwn(distanceRules, side.label)) {
           distanceRules[side.label].boundSwitches.push(c.id);
         } else {
           brokenBindings.push({
@@ -312,7 +313,7 @@ export function handleCircuitGetLabelMap(ctx: McpToolContext, args: { path: stri
         }
       } else if (side.type === 'solenoid') {
         if (side.label) {
-          if (!solenoids[side.label]) {
+          if (!hasOwn(solenoids, side.label)) {
             solenoids[side.label] = { solenoidIds: [], boundValves: [] };
           }
           solenoids[side.label].boundValves.push(c.id);
@@ -325,7 +326,7 @@ export function handleCircuitGetLabelMap(ctx: McpToolContext, args: { path: stri
       c.type === 'relay_contact_nc' ||
       c.type === 'relay_contact_changeover'
     ) {
-      if (c.label && coils[c.label]) {
+      if (c.label && hasOwn(coils, c.label)) {
         coils[c.label].boundContacts.push(c.id);
       } else {
         brokenBindings.push({
@@ -472,7 +473,8 @@ export function handleCircuitRenderSvg(
     ...(includeSvg ? { svg: rendered.svg } : {}),
   };
 
-  const budget = Math.min(Math.max(ctx.maxPayloadBytes, 131_072), args.maxBytes ?? 131_072);
+  const cap = ctx.maxPayloadBytes >= 32_768 ? Math.max(ctx.maxPayloadBytes, 131_072) : ctx.maxPayloadBytes;
+  const budget = Math.min(cap, args.maxBytes ?? 131_072);
   assertPayloadBudget(payload, budget, 'circuit_render_svg');
   return payload;
 }

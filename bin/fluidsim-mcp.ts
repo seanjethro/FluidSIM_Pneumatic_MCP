@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseAccessMode, type AccessMode } from '../src/safety/accessMode';
-import { DEFAULT_MAX_PAYLOAD_BYTES } from '../src/contracts/pagination';
+import { DEFAULT_MAX_PAYLOAD_BYTES } from '../src/core/pagination';
 import {
   SERVER_NAME,
   SERVER_VERSION,
@@ -29,11 +29,8 @@ export function buildHostConfigSnippet(
   const tsxCli = path.resolve(resolvedRepoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
   const tsEntry = path.resolve(resolvedRepoRoot, 'bin', 'fluidsim-mcp.ts');
 
-  // Prefer compiled node entrypoint (cross-platform, zero npx/Windows .cmd issues); fall back to node + tsx cli.mjs
   const command = 'node';
-  const entryArgs = fs.existsSync(builtEntry)
-    ? [builtEntry]
-    : [tsxCli, tsEntry];
+  const entryArgs = fs.existsSync(builtEntry) ? [builtEntry] : [tsxCli, tsEntry];
   const args = [...entryArgs, 'serve', '--workspace', absWorkspace, '--mode', mode];
 
   if (client === 'codex') {
@@ -62,7 +59,6 @@ export function buildHostConfigSnippet(
     );
   }
 
-  // antigravity, gemini-cli, claude all use mcpServers JSON schema
   return JSON.stringify(
     {
       mcpServers: {
@@ -77,16 +73,71 @@ export function buildHostConfigSnippet(
   );
 }
 
-function getFlagValue(argv: string[], flag: string): string | undefined {
-  const idx = argv.indexOf(flag);
-  if (idx >= 0 && idx + 1 < argv.length) {
-    return argv[idx + 1];
-  }
-  return undefined;
+interface ParsedFlags {
+  values: Map<string, string>;
+  bools: Set<string>;
 }
 
-function hasFlag(argv: string[], flag: string): boolean {
-  return argv.includes(flag);
+function parseStrictFlags(
+  args: readonly string[],
+  spec: Record<string, 'string' | 'boolean'>,
+): ParsedFlags {
+  const values = new Map<string, string>();
+  const bools = new Set<string>();
+
+  for (let i = 0; i < args.length; i++) {
+    const tok = args[i];
+    if (!tok.startsWith('-')) {
+      throw new Error(`Unexpected positional argument "${tok}".`);
+    }
+
+    const eqIdx = tok.indexOf('=');
+    const flagName = eqIdx >= 0 ? tok.slice(0, eqIdx) : tok;
+    const inlineVal = eqIdx >= 0 ? tok.slice(eqIdx + 1) : undefined;
+    const kind = Object.prototype.hasOwnProperty.call(spec, flagName) ? spec[flagName] : undefined;
+    if (!kind) {
+      throw new Error(`Unknown flag "${flagName}".`);
+    }
+
+    if (kind === 'boolean') {
+      if (inlineVal !== undefined) {
+        if (inlineVal === 'true') bools.add(flagName);
+        else if (inlineVal === 'false') bools.delete(flagName);
+        else throw new Error(`Invalid boolean value "${inlineVal}" for flag ${flagName}.`);
+      } else {
+        bools.add(flagName);
+      }
+      continue;
+    }
+
+    if (inlineVal !== undefined) {
+      if (inlineVal.length === 0) {
+        throw new Error(`Flag ${flagName} requires a non-empty value.`);
+      }
+      values.set(flagName, inlineVal);
+      continue;
+    }
+
+    const next = args[i + 1];
+    if (next === undefined || next.startsWith('-')) {
+      throw new Error(`Flag ${flagName} requires a value.`);
+    }
+    values.set(flagName, next);
+    i++;
+  }
+
+  return { values, bools };
+}
+
+function parseStrictInt(raw: string, flagName: string, min: number, max: number): number {
+  if (!/^-?\d+$/.test(raw.trim())) {
+    throw new Error(`${flagName} must be a strict base-10 integer (got "${raw}").`);
+  }
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n < min || n > max) {
+    throw new Error(`${flagName} must be an integer in [${min}, ${max}] (got "${raw}").`);
+  }
+  return n;
 }
 
 function printHelp(): void {
@@ -95,7 +146,7 @@ function printHelp(): void {
       `${SERVER_NAME} v${SERVER_VERSION} — Headless Festo FluidSIM Pneumatics 4.5 MCP Server`,
       '',
       'Subcommands:',
-      '  serve --workspace <dir> [--mode authoring|read-only] [--transport stdio|http] [--port 3000] [--host 127.0.0.1] [--init-workspace] [--max-payload-bytes 32768] [--backup]',
+      '  serve --workspace <dir> [--mode read-only|authoring] [--transport stdio|http] [--port 3000] [--host 127.0.0.1] [--auth-token <token>] [--init-workspace] [--max-payload-bytes 32768] [--backup]',
       '  doctor [--workspace <dir>] [--json]',
       '  print-config --client vscode|antigravity|gemini-cli|claude|codex --workspace <dir> [--mode authoring|read-only]',
       '',
@@ -112,45 +163,58 @@ async function main(): Promise<void> {
     return;
   }
 
-  const currentFile = fileURLToPath(import.meta.url);
+  const currentFile = safeRealpath(fileURLToPath(import.meta.url));
   const repoRoot = currentFile.includes(`${path.sep}dist${path.sep}`)
     ? path.resolve(path.dirname(currentFile), '..', '..')
     : path.resolve(path.dirname(currentFile), '..');
 
+  const rest = argv.slice(1);
+  if (rest.includes('--help') || rest.includes('-h')) {
+    printHelp();
+    return;
+  }
+
   if (sub === 'serve') {
-    const workspaceArg = getFlagValue(argv, '--workspace') ?? process.cwd();
-    const mode = parseAccessMode(getFlagValue(argv, '--mode') ?? 'read-only');
-    const transport = getFlagValue(argv, '--transport') ?? 'stdio';
-    const maxBytesRaw = getFlagValue(argv, '--max-payload-bytes');
-    const maxPayloadBytes = maxBytesRaw ? Number(maxBytesRaw) : DEFAULT_MAX_PAYLOAD_BYTES;
-    if (!Number.isFinite(maxPayloadBytes) || maxPayloadBytes < 512) {
-      process.stderr.write('Error: --max-payload-bytes must be an integer >= 512.\n');
-      process.exitCode = 1;
-      return;
-    }
+    const parsed = parseStrictFlags(rest, {
+      '--workspace': 'string',
+      '--mode': 'string',
+      '--transport': 'string',
+      '--port': 'string',
+      '--host': 'string',
+      '--auth-token': 'string',
+      '--max-payload-bytes': 'string',
+      '--backup': 'boolean',
+      '--init-workspace': 'boolean',
+    });
+
+    const workspaceArg = parsed.values.get('--workspace') ?? process.cwd();
+    const mode = parseAccessMode(parsed.values.get('--mode') ?? 'read-only');
+    const transport = parsed.values.get('--transport') ?? 'stdio';
+    const maxBytesRaw = parsed.values.get('--max-payload-bytes');
+    const maxPayloadBytes = maxBytesRaw
+      ? parseStrictInt(maxBytesRaw, '--max-payload-bytes', 512, 10_485_760)
+      : DEFAULT_MAX_PAYLOAD_BYTES;
 
     const commonOpts = {
       workspaceRoot: workspaceArg,
       accessMode: mode,
       maxPayloadBytes,
-      createBackupOnOverwrite: hasFlag(argv, '--backup'),
-      initWorkspace: hasFlag(argv, '--init-workspace'),
+      createBackupOnOverwrite: parsed.bools.has('--backup'),
+      initWorkspace: parsed.bools.has('--init-workspace'),
       repoRoot,
     };
 
     if (transport === 'http') {
-      const portRaw = getFlagValue(argv, '--port');
-      const port = portRaw ? Number(portRaw) : 3000;
-      if (!Number.isInteger(port) || port < 0 || port > 65535) {
-        process.stderr.write('Error: --port must be an integer in [0, 65535].\n');
-        process.exitCode = 1;
-        return;
-      }
-      const host = getFlagValue(argv, '--host') ?? '127.0.0.1';
+      const portRaw = parsed.values.get('--port');
+      const port = portRaw ? parseStrictInt(portRaw, '--port', 0, 65535) : 3000;
+      const host = parsed.values.get('--host') ?? '127.0.0.1';
+      const authToken = parsed.values.get('--auth-token') ?? process.env.FLUIDSIM_MCP_AUTH_TOKEN;
+
       const srv = await startHttpServer({
         ...commonOpts,
         host,
         port,
+        ...(authToken ? { authToken } : {}),
       });
       let shuttingDown = false;
       const onSignal = (sig: NodeJS.Signals): void => {
@@ -167,9 +231,7 @@ async function main(): Promise<void> {
     }
 
     if (transport !== 'stdio') {
-      process.stderr.write(`Error: --transport must be "stdio" or "http" (got "${transport}").\n`);
-      process.exitCode = 1;
-      return;
+      throw new Error(`--transport must be "stdio" or "http" (got "${transport}").`);
     }
 
     await startStdioServer(commonOpts);
@@ -177,7 +239,11 @@ async function main(): Promise<void> {
   }
 
   if (sub === 'doctor') {
-    const workspaceArg = getFlagValue(argv, '--workspace') ?? process.cwd();
+    const parsed = parseStrictFlags(rest, {
+      '--workspace': 'string',
+      '--json': 'boolean',
+    });
+    const workspaceArg = parsed.values.get('--workspace') ?? process.cwd();
     const guard = new WorkspaceGuard({ workspaceRoot: workspaceArg });
     const report = handleFluidsimDoctor({
       guard,
@@ -186,7 +252,7 @@ async function main(): Promise<void> {
       serverVersion: SERVER_VERSION,
       repoRoot,
     });
-    if (hasFlag(argv, '--json')) {
+    if (parsed.bools.has('--json')) {
       process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     } else {
       process.stdout.write(
@@ -205,19 +271,25 @@ async function main(): Promise<void> {
         ].join('\n') + '\n',
       );
     }
+    if (report.status !== 'ok') {
+      process.exitCode = 1;
+    }
     return;
   }
 
   if (sub === 'print-config' || sub === 'install-config') {
-    const client = (getFlagValue(argv, '--client') ?? 'vscode') as ClientHost;
+    const parsed = parseStrictFlags(rest, {
+      '--client': 'string',
+      '--workspace': 'string',
+      '--mode': 'string',
+    });
+    const client = (parsed.values.get('--client') ?? 'vscode') as ClientHost;
     const allowed: ClientHost[] = ['vscode', 'antigravity', 'gemini-cli', 'claude', 'codex'];
     if (!allowed.includes(client)) {
-      process.stderr.write(`Error: --client must be one of: ${allowed.join(', ')}\n`);
-      process.exitCode = 1;
-      return;
+      throw new Error(`--client must be one of: ${allowed.join(', ')}`);
     }
-    const workspaceArg = getFlagValue(argv, '--workspace') ?? process.cwd();
-    const mode = parseAccessMode(getFlagValue(argv, '--mode') ?? 'authoring');
+    const workspaceArg = parsed.values.get('--workspace') ?? process.cwd();
+    const mode = parseAccessMode(parsed.values.get('--mode') ?? 'authoring');
     process.stdout.write(`${buildHostConfigSnippet(client, workspaceArg, mode, repoRoot)}\n`);
     return;
   }
@@ -226,14 +298,24 @@ async function main(): Promise<void> {
   process.exitCode = 1;
 }
 
-const resolvedEntry = typeof process.argv[1] === 'string' ? path.resolve(process.argv[1]) : '';
-const isDirectExecution =
-  resolvedEntry.endsWith(path.normalize('bin/fluidsim-mcp.ts')) ||
-  resolvedEntry.endsWith(path.normalize('dist/bin/fluidsim-mcp.js'));
+function safeRealpath(target: string): string {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+const resolvedEntry =
+  typeof process.argv[1] === 'string' && process.argv[1].length > 0
+    ? safeRealpath(process.argv[1])
+    : '';
+const selfPath = safeRealpath(fileURLToPath(import.meta.url));
+const isDirectExecution = resolvedEntry !== '' && resolvedEntry === selfPath;
 
 if (isDirectExecution) {
   main().catch((err) => {
-    process.stderr.write(`Fatal: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.stderr.write(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
     process.exitCode = 1;
   });
 }

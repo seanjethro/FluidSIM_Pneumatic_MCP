@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { CircuitDocument } from '../contracts/circuit';
+import type { CircuitDocument } from '../core/circuit';
 import { simulateCircuit } from '../simulator/simulator';
 import { verifyCircuitSequence } from '../simulator/sequenceVerifier';
 import { validateCircuitStatic } from '../simulator/validator';
-import { generateCircuitFromSpec } from '../authoring/specGenerator';
+import { generateCircuitFromSpec } from '../workflows/specGenerator';
 
 test('direct 3/2 pushbutton + single-acting cylinder extends on press and retracts on release', () => {
   const doc: CircuitDocument = {

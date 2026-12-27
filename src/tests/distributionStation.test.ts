@@ -1,16 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { CircuitDocument, ComponentNode } from '../contracts/circuit';
-import { getCatalogComponent } from '../catalog/pneumatics45';
-import { autoLayoutCircuit, getEffectiveRotationDeg } from '../authoring/layoutRouter';
+import type { CircuitDocument, ComponentNode } from '../core/circuit';
+import { getCatalogComponent } from '../registry/fluidsim45Registry';
+import { autoLayoutCircuit, getEffectiveRotationDeg } from '../layout/layoutRouter';
 import { validateCircuitStatic } from '../simulator/validator';
 import { simulateCircuit } from '../simulator/simulator';
 import { serializeCircuitDocument } from '../codec/ctSerializer';
 import { parseCircuitBuffer } from '../codec/ctParser';
 import { verifyCodecRoundtrip } from '../codec/ctRoundtripGuard';
 import { decodeCtContainer, isDefaultA4Header, verifyCtPayloadLinearBounds } from '../codec/ctBinaryCodec';
-import { verifyCtTextInvariants, verifyCtVisualLayoutInvariants } from '../codec/ctTextCodec';
-import { applyCircuitPatch } from '../authoring/patchEngine';
+import { verifyCtTextInvariants, verifyCtVisualLayoutInvariants } from '../codec/ctInvariants';
+import { applyCircuitPatch } from '../workflows/patchWorkflow';
 
 function buildFestoDistributionStationCircuit(): CircuitDocument {
   const now = new Date().toISOString();
@@ -309,10 +309,10 @@ test('Festo MPS-C Distributing Station passes static validation (0 errors, 0 war
   assert.equal(visualInv.overlaps.length, 0);
   assert.equal(visualInv.wireGeometry.ok, true, `Wire geometry invariant failed: ${JSON.stringify(visualInv.wireGeometry)}`);
   assert.equal(visualInv.wireGeometry.outOfBoundsObjects.length, 0);
-  assert.equal(visualInv.wireGeometry.outOfBoundsSegments.length, 0);
-  assert.equal(visualInv.wireGeometry.linesThroughComponents.length, 0);
-  assert.equal(visualInv.wireGeometry.linesThroughConnections.length, 0);
-  assert.equal(visualInv.wireGeometry.superimposedLines.length, 0);
+  assert.equal(visualInv.wireGeometry.outOfBoundsSegments, 0);
+  assert.equal(visualInv.wireGeometry.wireThroughBodyHits, 0);
+  assert.equal(visualInv.wireGeometry.lineThroughPortHits, 0);
+  assert.equal(visualInv.wireGeometry.wireOverlaps, 0);
 
   for (const cls of [
     'Wartungseinheit2 ',

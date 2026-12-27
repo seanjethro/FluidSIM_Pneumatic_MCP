@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
 import type http from 'node:http';
 import express from 'express';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { errResult, okResult } from '../contracts/errors';
-import { assertPayloadBudget, DEFAULT_MAX_PAYLOAD_BYTES } from '../contracts/pagination';
+import { EngineeringError, errResult, okResult } from '../core/errors';
+import { assertPayloadBudget, DEFAULT_MAX_PAYLOAD_BYTES } from '../core/pagination';
 import { enforceToolPolicy, TOOL_POLICIES } from '../safety/policyCatalog';
 import type { AccessMode } from '../safety/accessMode';
 import { WorkspaceGuard } from '../safety/workspaceGuard';
@@ -63,7 +64,7 @@ import {
 } from './tools/verifyTools';
 
 export const SERVER_NAME = 'fluidsim-pneumatics-mcp';
-export const SERVER_VERSION = '2.0.0';
+export const SERVER_VERSION = '3.0.0';
 
 export interface CreateServerOptions {
   workspaceRoot: string;
@@ -79,6 +80,30 @@ export interface StartHttpServerOptions extends CreateServerOptions {
   port?: number;
   sessionTtlMs?: number;
   maxSessions?: number;
+  authToken?: string;
+  allowedOrigins?: string[];
+  maxRequestsPerMinute?: number;
+}
+
+function isLoopbackHost(host: string): boolean {
+  const norm = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return norm === '127.0.0.1' || norm === 'localhost' || norm === '::1';
+}
+
+function extractHostnameFromHeader(hostHeader: string): string {
+  const trimmed = hostHeader.trim().toLowerCase();
+  if (trimmed.startsWith('[')) {
+    const closeIdx = trimmed.indexOf(']');
+    return closeIdx > 1 ? trimmed.slice(1, closeIdx) : trimmed;
+  }
+  const colonIdx = trimmed.indexOf(':');
+  return colonIdx >= 0 ? trimmed.slice(0, colonIdx) : trimmed;
+}
+
+function timingSafeTokenMatch(expected: string, provided: string): boolean {
+  const a = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  const b = crypto.createHash('sha256').update(provided, 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
 }
 
 /**
@@ -190,10 +215,14 @@ export function createFluidsimMcpServer(options: CreateServerOptions): {
       const policy = enforceToolPolicy(toolName, context.accessMode);
       const data = fn(context, args);
       const envelope = okResult(data);
-      const budget = Math.min(context.maxPayloadBytes, policy.defaultMaxPayloadBytes);
+      const effectiveCap =
+        context.maxPayloadBytes >= 32_768
+          ? Math.max(context.maxPayloadBytes, policy.defaultMaxPayloadBytes)
+          : context.maxPayloadBytes;
+      const budget = Math.min(effectiveCap, policy.defaultMaxPayloadBytes);
       const requestedBudget =
         typeof (args as { maxBytes?: unknown })?.maxBytes === 'number'
-          ? Math.min(context.maxPayloadBytes, Math.max(512, (args as { maxBytes: number }).maxBytes))
+          ? Math.min(effectiveCap, Math.max(512, (args as { maxBytes: number }).maxBytes))
           : budget;
       assertPayloadBudget(envelope, requestedBudget, toolName);
       return {
@@ -380,7 +409,7 @@ export function createFluidsimMcpServer(options: CreateServerOptions): {
 export async function startStdioServer(options: CreateServerOptions): Promise<void> {
   const { server, context } = createFluidsimMcpServer(options);
   context.guard.ensureRootExists({
-    createIfMissing: options.initWorkspace === true || context.accessMode === 'authoring',
+    createIfMissing: context.accessMode === 'authoring',
   });
 
   const transport = new StdioServerTransport();
@@ -397,44 +426,155 @@ export async function startHttpServer(options: StartHttpServerOptions): Promise<
   close: () => Promise<void>;
 }> {
   const accessMode = options.accessMode ?? 'read-only';
+  const host = options.host ?? '127.0.0.1';
+  const port = options.port ?? 3000;
+  const authToken = options.authToken ?? process.env.FLUIDSIM_MCP_AUTH_TOKEN;
+
+  if (!isLoopbackHost(host) && accessMode === 'authoring' && !authToken) {
+    throw new EngineeringError({
+      category: 'AccessDenied',
+      code: 'INSECURE_HTTP_BIND',
+      message: `Refusing unauthenticated HTTP authoring server on non-loopback host "${host}". Pass --auth-token (or FLUIDSIM_MCP_AUTH_TOKEN) or bind to 127.0.0.1.`,
+      offendingIds: [host],
+      suggestedFix: 'Bind --host 127.0.0.1 or set an explicit authentication bearer token.',
+    });
+  }
+
   const guard = new WorkspaceGuard({
     workspaceRoot: options.workspaceRoot,
     createBackupOnOverwrite: options.createBackupOnOverwrite ?? false,
   });
   guard.ensureRootExists({
-    createIfMissing: options.initWorkspace === true || accessMode === 'authoring',
+    createIfMissing: accessMode === 'authoring',
   });
 
   const sessionTtlMs = Math.max(1000, options.sessionTtlMs ?? 30 * 60 * 1000);
   const maxSessions = Math.max(1, options.maxSessions ?? 128);
+  const maxRequestsPerMinute = Math.max(10, options.maxRequestsPerMinute ?? 600);
+  const allowedOriginSet = new Set(options.allowedOrigins ?? []);
+  const rateBuckets = new Map<string, number[]>();
 
   const app = express();
+  app.disable('x-powered-by');
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     next();
   });
+
+  // DNS-rebinding Host + Origin protection and optional Bearer authentication + rate limit
+  app.use((req, res, next) => {
+    if (isLoopbackHost(host)) {
+      const hostHeader = req.headers.host;
+      if (typeof hostHeader === 'string' && hostHeader.length > 0) {
+        const hostname = extractHostnameFromHeader(hostHeader);
+        if (!isLoopbackHost(hostname)) {
+          res.status(403).json({
+            jsonrpc: '2.0',
+            error: { code: -32003, message: `Forbidden Host header "${hostname}" (DNS rebinding protection).` },
+            id: null,
+          });
+          return;
+        }
+      }
+    }
+
+    const origin = req.headers.origin;
+    if (typeof origin === 'string' && origin.length > 0) {
+      let allowedOrigin = allowedOriginSet.has(origin);
+      if (!allowedOrigin) {
+        try {
+          const parsedOrigin = new URL(origin);
+          if (
+            (parsedOrigin.protocol === 'http:' || parsedOrigin.protocol === 'https:') &&
+            isLoopbackHost(parsedOrigin.hostname)
+          ) {
+            allowedOrigin = true;
+          }
+        } catch {
+          allowedOrigin = false;
+        }
+      }
+      if (!allowedOrigin) {
+        res.status(403).json({
+          jsonrpc: '2.0',
+          error: { code: -32003, message: `Forbidden Origin header "${origin}".` },
+          id: null,
+        });
+        return;
+      }
+    }
+
+    if (req.path === '/health') {
+      next();
+      return;
+    }
+
+    if (authToken) {
+      const authHeader = req.headers.authorization;
+      const provided =
+        typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+          ? authHeader.slice(7).trim()
+          : '';
+      if (!provided || !timingSafeTokenMatch(authToken, provided)) {
+        res.status(401).json({
+          jsonrpc: '2.0',
+          error: { code: -32002, message: 'Unauthorized: missing or invalid Bearer token.' },
+          id: null,
+        });
+        return;
+      }
+    }
+
+    const ipKey = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const cutoff = now - 60_000;
+    const recent = (rateBuckets.get(ipKey) ?? []).filter((ts) => ts >= cutoff);
+    if (recent.length >= maxRequestsPerMinute) {
+      res.status(429).json({
+        jsonrpc: '2.0',
+        error: { code: -32005, message: 'Too many requests; rate limit exceeded.' },
+        id: null,
+      });
+      return;
+    }
+    recent.push(now);
+    rateBuckets.set(ipKey, recent);
+
+    next();
+  });
+
   app.use(express.json({ strict: false, limit: '4mb' }));
   app.use(
     (
       err: unknown,
       _req: express.Request,
       res: express.Response,
-      next: express.NextFunction,
+      _next: express.NextFunction,
     ) => {
-      if (
-        err &&
-        typeof err === 'object' &&
-        ('type' in err || err instanceof SyntaxError) &&
-        ((err as { type?: string }).type === 'entity.parse.failed' || err instanceof SyntaxError)
-      ) {
-        res.status(400).json({
-          jsonrpc: '2.0',
-          error: { code: -32700, message: 'Parse error: malformed JSON request body.' },
-          id: null,
-        });
-        return;
+      if (err && typeof err === 'object') {
+        const e = err as { type?: string; status?: number; message?: string };
+        if (e.type === 'entity.too.large' || e.status === 413) {
+          res.status(413).json({
+            jsonrpc: '2.0',
+            error: { code: -32600, message: 'Request payload exceeds 4 MB limit.' },
+            id: null,
+          });
+          return;
+        }
+        if (e.type === 'entity.parse.failed' || err instanceof SyntaxError || e.status === 400) {
+          res.status(400).json({
+            jsonrpc: '2.0',
+            error: { code: -32700, message: 'Parse error: malformed JSON request body.' },
+            id: null,
+          });
+          return;
+        }
       }
-      next(err);
+      res.status(500).json({
+        jsonrpc: '2.0',
+        error: { code: -32603, message: 'Internal HTTP JSON-RPC server error.' },
+        id: null,
+      });
     },
   );
 
@@ -442,14 +582,24 @@ export async function startHttpServer(options: StartHttpServerOptions): Promise<
     string,
     { server: McpServer; transport: StreamableHTTPServerTransport; lastActivityMs: number }
   >();
+  let activeStatelessRequests = 0;
+
+  const isSessionExpired = (entry: { lastActivityMs: number }, now = Date.now()): boolean =>
+    now - entry.lastActivityMs >= sessionTtlMs;
+
+  const expireSingleSession = (sid: string): void => {
+    const entry = sessions.get(sid);
+    if (!entry) return;
+    sessions.delete(sid);
+    void entry.transport.close();
+    void entry.server.close();
+  };
 
   const sweepExpiredSessions = (): void => {
     const now = Date.now();
     for (const [sid, entry] of sessions.entries()) {
-      if (now - entry.lastActivityMs >= sessionTtlMs) {
-        sessions.delete(sid);
-        void entry.transport.close();
-        void entry.server.close();
+      if (isSessionExpired(entry, now)) {
+        expireSingleSession(sid);
       }
     }
   };
@@ -464,7 +614,8 @@ export async function startHttpServer(options: StartHttpServerOptions): Promise<
       version: SERVER_VERSION,
       transport: 'streamable-http',
       accessMode,
-      workspaceRoot: guard.root,
+      workspaceConfigured: true,
+      workspaceBasename: path.basename(guard.root) || '.',
       activeSessions: sessions.size,
       maxSessions,
     });
@@ -474,11 +625,16 @@ export async function startHttpServer(options: StartHttpServerOptions): Promise<
     try {
       const body = req.body;
       const isPlainObj = (v: unknown): boolean => v !== null && typeof v === 'object' && !Array.isArray(v);
-      const validBody = isPlainObj(body) || (Array.isArray(body) && body.length > 0 && body.every(isPlainObj));
+      const validBody =
+        isPlainObj(body) ||
+        (Array.isArray(body) && body.length > 0 && body.length <= 20 && body.every(isPlainObj));
       if (!validBody) {
         res.status(400).json({
           jsonrpc: '2.0',
-          error: { code: -32600, message: 'Invalid Request: body must be a JSON-RPC object or non-empty array of objects.' },
+          error: {
+            code: -32600,
+            message: 'Invalid Request: body must be a JSON-RPC object or non-empty batch of at most 20 objects.',
+          },
           id: null,
         });
         return;
@@ -489,6 +645,15 @@ export async function startHttpServer(options: StartHttpServerOptions): Promise<
 
       if (sessionId && sessions.has(sessionId)) {
         const entry = sessions.get(sessionId)!;
+        if (isSessionExpired(entry)) {
+          expireSingleSession(sessionId);
+          res.status(404).json({
+            jsonrpc: '2.0',
+            error: { code: -32001, message: `Expired MCP session ID: ${sessionId}` },
+            id: null,
+          });
+          return;
+        }
         entry.lastActivityMs = Date.now();
         await entry.transport.handleRequest(req, res, body);
         return;
@@ -496,7 +661,7 @@ export async function startHttpServer(options: StartHttpServerOptions): Promise<
 
       if (!sessionId && isInitializeRequest(body)) {
         sweepExpiredSessions();
-        if (sessions.size >= maxSessions) {
+        if (sessions.size + activeStatelessRequests >= maxSessions) {
           res.status(503).json({
             jsonrpc: '2.0',
             error: {
@@ -534,7 +699,20 @@ export async function startHttpServer(options: StartHttpServerOptions): Promise<
         return;
       }
 
-      // Stateless fallback for direct JSON-RPC POST without session header
+      // Stateless fallback for direct JSON-RPC POST without session header (also subject to maxSessions)
+      sweepExpiredSessions();
+      if (sessions.size + activeStatelessRequests >= maxSessions) {
+        res.status(503).json({
+          jsonrpc: '2.0',
+          error: {
+            code: -32000,
+            message: `Server session limit reached (${maxSessions} active MCP requests).`,
+          },
+          id: null,
+        });
+        return;
+      }
+      activeStatelessRequests++;
       const { server } = createFluidsimMcpServer(options);
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
@@ -543,8 +721,12 @@ export async function startHttpServer(options: StartHttpServerOptions): Promise<
         void transport.close();
         void server.close();
       });
-      await server.connect(transport);
-      await transport.handleRequest(req, res, body);
+      try {
+        await server.connect(transport);
+        await transport.handleRequest(req, res, body);
+      } finally {
+        activeStatelessRequests = Math.max(0, activeStatelessRequests - 1);
+      }
     } catch (err) {
       if (!res.headersSent) {
         res.status(500).json({
@@ -572,6 +754,15 @@ export async function startHttpServer(options: StartHttpServerOptions): Promise<
         return;
       }
       const entry = sessions.get(sessionId)!;
+      if (isSessionExpired(entry)) {
+        expireSingleSession(sessionId);
+        res.status(404).json({
+          jsonrpc: '2.0',
+          error: { code: -32001, message: `Expired MCP session ID: ${sessionId}` },
+          id: null,
+        });
+        return;
+      }
       entry.lastActivityMs = Date.now();
       await entry.transport.handleRequest(req, res);
     } catch (err) {
@@ -598,6 +789,15 @@ export async function startHttpServer(options: StartHttpServerOptions): Promise<
         return;
       }
       const entry = sessions.get(sessionId)!;
+      if (isSessionExpired(entry)) {
+        expireSingleSession(sessionId);
+        res.status(404).json({
+          jsonrpc: '2.0',
+          error: { code: -32001, message: `Expired MCP session ID: ${sessionId}` },
+          id: null,
+        });
+        return;
+      }
       await entry.transport.handleRequest(req, res);
       sessions.delete(sessionId);
       await entry.transport.close();
@@ -613,13 +813,13 @@ export async function startHttpServer(options: StartHttpServerOptions): Promise<
     }
   });
 
-  const host = options.host ?? '127.0.0.1';
-  const port = options.port ?? 3000;
-
   const httpServer = await new Promise<http.Server>((resolve, reject) => {
     const srv = app.listen(port, host, () => resolve(srv));
     srv.on('error', reject);
   });
+  httpServer.headersTimeout = 15_000;
+  httpServer.requestTimeout = 30_000;
+  httpServer.keepAliveTimeout = 10_000;
 
   const addr = httpServer.address();
   const actualPort = typeof addr === 'object' && addr ? addr.port : port;

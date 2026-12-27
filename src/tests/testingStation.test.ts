@@ -8,7 +8,7 @@ import { handleCircuitBuild } from '../mcp/tools/authorTools';
 import { handleCircuitRenderSvg } from '../mcp/tools/readTools';
 import { parseCircuitBuffer } from '../codec/ctParser';
 import { decodeCtContainer } from '../codec/ctBinaryCodec';
-import { verifyCtVisualLayoutInvariants } from '../codec/ctTextCompiler';
+import { verifyCtVisualLayoutInvariants } from '../codec/ctInvariants';
 import { simulateCircuit } from '../simulator/simulator';
 
 test('Festo MPS Testing Station builds in 1-call circuit_build, passes F9/SVG/visual diagnostics, preserves mirror+rot, and simulates accurately', () => {

@@ -12,9 +12,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { getGoldenFixtureStatus, REQUIRED_GOLDEN_FIXTURES } from '../src/codec/ctDetector';
 import { decodeCtContainer, isFluidSimCtBuffer, type CtCompressionProfile } from '../src/codec/ctBinaryCodec';
-import { parseCtBodyAst, parseCtContainerToDocument } from '../src/codec/ctTextCodec';
+import { parseCtBodyAst } from '../src/codec/ctAst';
+import { parseCtContainerToDocument } from '../src/codec/ctImport';
 
 export interface CtDecodedSummary {
   profile: CtCompressionProfile;
@@ -271,16 +273,34 @@ function runCli(): void {
 
   if (args[0] === '--check-golden') {
     const status = getGoldenFixtureStatus(process.cwd());
-    console.log(
-      JSON.stringify(
+    const parseFailures: Array<{ file: string; error: string }> = [];
+    for (const rel of status.present) {
+      try {
+        const buf = fs.readFileSync(path.resolve(process.cwd(), 'fixtures', 'golden', rel));
+        inspectCtBuffer(buf, rel);
+      } catch (err) {
+        parseFailures.push({
+          file: rel,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    const ok = status.readyForPhase1 && parseFailures.length === 0;
+    process.stdout.write(
+      `${JSON.stringify(
         {
+          ok,
           required: REQUIRED_GOLDEN_FIXTURES,
           ...status,
+          parseFailures,
         },
         null,
         2,
-      ),
+      )}\n`,
     );
+    if (!ok) {
+      process.exitCode = 1;
+    }
     return;
   }
 
@@ -320,9 +340,18 @@ function runCli(): void {
   console.log(JSON.stringify(inspectCtBuffer(buf, args[0]), null, 2));
 }
 
+function safeRealpath(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
 const isDirectExecution =
   typeof process.argv[1] === 'string' &&
-  path.resolve(process.argv[1]).endsWith(path.normalize('scripts/inspect-ct.ts'));
+  process.argv[1].length > 0 &&
+  safeRealpath(process.argv[1]) === safeRealpath(fileURLToPath(import.meta.url));
 
 if (isDirectExecution) {
   runCli();

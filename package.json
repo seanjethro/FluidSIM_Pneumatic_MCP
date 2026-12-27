@@ -1,16 +1,16 @@
 {
   "name": "fluidsim-pneumatics-mcp",
   "private": true,
-  "version": "2.0.0",
+  "version": "3.0.0",
   "type": "module",
   "bin": {
     "fluidsim-mcp": "./dist/bin/fluidsim-mcp.js"
   },
   "scripts": {
-    "dev": "tsx bin/fluidsim-mcp.ts serve --transport http --port 3000 --host 0.0.0.0 --mode authoring --init-workspace",
-    "start": "node dist/bin/fluidsim-mcp.js serve --transport http --port 3000 --host 0.0.0.0 --mode authoring --init-workspace",
+    "dev": "tsx bin/fluidsim-mcp.ts serve --transport http --port 3000 --host 127.0.0.1 --mode read-only",
+    "start": "node dist/bin/fluidsim-mcp.js serve --transport http --port 3000 --host 127.0.0.1 --mode read-only",
     "build": "esbuild bin/fluidsim-mcp.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/bin/fluidsim-mcp.js",
-    "clean": "rm -rf dist server.js",
+    "clean": "node -e \"const fs=require('node:fs');for(const p of['dist','server.js'])fs.rmSync(p,{recursive:true,force:true});\"",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test src/tests/*.test.ts",
@@ -21,7 +21,6 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "zod": "^4.6.7"
   },

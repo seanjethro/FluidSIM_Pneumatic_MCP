@@ -1,806 +1,984 @@
-import type { CircuitDocument } from '../contracts/circuit';
-import { EngineeringError } from '../contracts/errors';
+import type { CircuitDocument } from '../core/circuit';
+import { EngineeringError } from '../core/errors';
+import { createNullProtoRecord, hasOwn, isForbiddenProtoKey } from '../core/safeMap';
 import type {
   SimDiagnostic,
   SimEventRecord,
   SimFinalState,
   SimInitialStateOverrides,
-  SimInputEvent,
   SimOptions,
   SimResult,
   SimSample,
   SimSnapshot,
   StateDiagramSummary,
-} from '../contracts/simulation';
+} from '../core/simulation';
+import { normalizeCircuitTopology } from '../ir/lowerTopology';
 import {
   buildElectricalStaticTopology,
   createInitialElectricalState,
   stepElectricalSolver,
-  type ElectricalState,
 } from './electricalSolver';
 import {
   buildPneumaticStaticTopology,
   createInitialPneumaticState,
+  evaluateCylinderMarkers,
   stepPneumaticSolver,
+  type AirMotorRuntimeState,
+  type CylinderRuntimeState,
   type PneumaticState,
-} from './pneumaticSolver';
-import { normalizeCircuitTopology } from '../authoring/topologyNormalizer';
+  type ValveRuntimeState,
+} from './pneumatic/index';
 
-function isPlainRecord(val: unknown): val is Record<string, unknown> {
-  return val !== null && typeof val === 'object' && !Array.isArray(val);
+const MAX_SIM_TICKS_PER_CALL = 15_000;
+const MAX_NEXT_TICK = 1_000_000;
+const MAX_SAMPLES_PER_RUN = 5_000;
+
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
-function validateSimSnapshot(raw: unknown): SimSnapshot {
-  if (!isPlainRecord(raw)) {
+function assertFiniteDeep(val: unknown, fieldPath: string, depth = 0): void {
+  if (depth > 8) {
     throw new EngineeringError({
       category: 'InvalidTopology',
       code: 'INVALID_SIM_SNAPSHOT',
-      message: 'initialSnapshot must be a JSON object produced by a prior circuit_simulate run.',
+      message: `initialSnapshot.${fieldPath} exceeds maximum nesting depth.`,
       offendingIds: [],
-      suggestedFix: 'Pass the exact snapshot object returned when includeSnapshot=true.',
+      suggestedFix: 'Pass an unmodified snapshot returned by simulateCircuit({ includeSnapshot: true }).',
     });
   }
-  const hasArrays =
-    Array.isArray(raw.heldInputs) &&
-    Array.isArray(raw.processedInputIndices) &&
-    Array.isArray(raw.observedSequence);
-  const p = raw.pneumatic;
-  const e = raw.electrical;
-  const validPneu =
-    isPlainRecord(p) &&
-    isPlainRecord(p.cylinders) &&
-    isPlainRecord(p.valves) &&
-    isPlainRecord(p.vacuum) &&
-    isPlainRecord(p.pressureSwitches) &&
-    isPlainRecord(p.gauges) &&
-    isPlainRecord(p.portPressures) &&
-    isPlainRecord(p.timeDelayElapsedMs) &&
-    Array.isArray(p.activeSensorLabels) &&
-    isPlainRecord(p.sensorDirectionByLabel);
-  const validElec =
-    isPlainRecord(e) &&
-    isPlainRecord(e.relayCoilById) &&
-    isPlainRecord(e.solenoidsById) &&
-    isPlainRecord(e.solenoidsByLabel) &&
-    isPlainRecord(e.coilOutputsByLabel) &&
-    isPlainRecord(e.lampsById) &&
-    isPlainRecord(e.detentLatched) &&
-    isPlainRecord(e.timerElapsedMs) &&
-    isPlainRecord(e.offDelayRemainingMs) &&
-    isPlainRecord(e.counterCounts);
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'INVALID_SIM_SNAPSHOT',
+        message: `initialSnapshot.${fieldPath} contains non-finite number.`,
+        offendingIds: [],
+        suggestedFix: 'Ensure all numeric values in initialSnapshot are finite.',
+      });
+    }
+    return;
+  }
+  if (Array.isArray(val)) {
+    for (let i = 0; i < val.length; i++) {
+      assertFiniteDeep(val[i], `${fieldPath}[${i}]`, depth + 1);
+    }
+    return;
+  }
+  if (isPlainRecord(val)) {
+    for (const key of Object.keys(val)) {
+      if (isForbiddenProtoKey(key)) {
+        throw new EngineeringError({
+          category: 'InvalidTopology',
+          code: 'INVALID_SIM_SNAPSHOT',
+          message: `initialSnapshot.${fieldPath} contains forbidden key "${key}".`,
+          offendingIds: [],
+          suggestedFix: 'Pass a clean serialized snapshot object.',
+        });
+      }
+      assertFiniteDeep(val[key], `${fieldPath}.${key}`, depth + 1);
+    }
+  }
+}
+
+function copySafeNumberRecord(
+  src: Record<string, unknown> | undefined,
+): Record<string, number> {
+  const out: Record<string, number> = createNullProtoRecord();
+  if (!src) return out;
+  for (const [k, v] of Object.entries(src)) {
+    if (!isForbiddenProtoKey(k) && typeof v === 'number' && Number.isFinite(v)) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function copySafeBoolRecord(
+  src: Record<string, unknown> | undefined,
+): Record<string, boolean> {
+  const out: Record<string, boolean> = createNullProtoRecord();
+  if (!src) return out;
+  for (const [k, v] of Object.entries(src)) {
+    if (!isForbiddenProtoKey(k) && typeof v === 'boolean') {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function copySafeEntryRecord<T extends object>(
+  src: Record<string, unknown> | undefined,
+  validate: (val: unknown, key: string) => T | null,
+  fieldName: string,
+): Record<string, T> {
+  const out: Record<string, T> = createNullProtoRecord();
+  if (!src) return out;
+  for (const [k, v] of Object.entries(src)) {
+    if (isForbiddenProtoKey(k)) continue;
+    const item = validate(v, k);
+    if (!item) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'INVALID_SIM_SNAPSHOT',
+        message: `Invalid entry "${k}" in initialSnapshot.${fieldName}.`,
+        offendingIds: [k],
+        suggestedFix: 'Pass a valid snapshot returned by simulateCircuit({ includeSnapshot: true }).',
+      });
+    }
+    out[k] = item;
+  }
+  return out;
+}
+
+function validateAndRestoreSnapshot(snapshot: SimSnapshot): {
+  nextTick: number;
+  elapsedMs: number;
+  heldInputs: Set<string>;
+  processedInputIndices: Set<number>;
+  observedSequence: string[];
+  pneumatic: PneumaticState;
+  electrical: ReturnType<typeof createInitialElectricalState>;
+} {
+  if (!isPlainRecord(snapshot)) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'INVALID_SIM_SNAPSHOT',
+      message: 'initialSnapshot must be a non-null plain object returned by simulateCircuit.',
+      offendingIds: [],
+      suggestedFix: 'Run simulateCircuit with includeSnapshot=true and pass result.snapshot untouched.',
+    });
+  }
+
+  assertFiniteDeep(snapshot, 'root', 0);
+
   if (
-    typeof raw.nextTick !== 'number' ||
-    !Number.isInteger(raw.nextTick) ||
-    raw.nextTick < 0 ||
-    typeof raw.elapsedMs !== 'number' ||
-    !Number.isFinite(raw.elapsedMs) ||
-    raw.elapsedMs < 0 ||
-    !hasArrays ||
-    !validPneu ||
-    !validElec
+    typeof snapshot.nextTick !== 'number' ||
+    !Number.isInteger(snapshot.nextTick) ||
+    snapshot.nextTick < 0 ||
+    snapshot.nextTick > MAX_NEXT_TICK
   ) {
     throw new EngineeringError({
       category: 'InvalidTopology',
       code: 'INVALID_SIM_SNAPSHOT',
-      message: 'initialSnapshot is missing required fields or has invalid types.',
+      message: `initialSnapshot.nextTick must be an integer in [0, ${MAX_NEXT_TICK}] (got ${String(snapshot.nextTick)}).`,
       offendingIds: [],
-      suggestedFix: 'Re-generate the snapshot with circuit_simulate (includeSnapshot=true) and pass it unmodified.',
+      suggestedFix: 'Pass an unmodified snapshot with a valid integer nextTick.',
     });
   }
-  return raw as unknown as SimSnapshot;
+  if (typeof snapshot.elapsedMs !== 'number' || !Number.isFinite(snapshot.elapsedMs) || snapshot.elapsedMs < 0) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'INVALID_SIM_SNAPSHOT',
+      message: 'initialSnapshot.elapsedMs must be a non-negative finite number.',
+      offendingIds: [],
+      suggestedFix: 'Pass a valid snapshot object.',
+    });
+  }
+  if (!Array.isArray(snapshot.heldInputs) || !Array.isArray(snapshot.processedInputIndices) || !Array.isArray(snapshot.observedSequence)) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'INVALID_SIM_SNAPSHOT',
+      message: 'initialSnapshot is missing array fields (heldInputs, processedInputIndices, observedSequence).',
+      offendingIds: [],
+      suggestedFix: 'Pass a complete snapshot object from a previous simulateCircuit call.',
+    });
+  }
+
+  const pneuRaw = snapshot.pneumatic as unknown;
+  const elecRaw = snapshot.electrical as unknown;
+  if (!isPlainRecord(pneuRaw) || !isPlainRecord(elecRaw)) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'INVALID_SIM_SNAPSHOT',
+      message: 'initialSnapshot is missing valid pneumatic or electrical state objects.',
+      offendingIds: [],
+      suggestedFix: 'Pass a complete snapshot object from a previous simulateCircuit call.',
+    });
+  }
+
+  for (const field of [
+    'cylinders',
+    'valves',
+    'vacuum',
+    'pressureSwitches',
+    'gauges',
+    'portPressures',
+    'timeDelayElapsedMs',
+    'sensorDirectionByLabel',
+  ]) {
+    if (!isPlainRecord(pneuRaw[field])) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'INVALID_SIM_SNAPSHOT',
+        message: `initialSnapshot.pneumatic.${field} is missing or invalid.`,
+        offendingIds: [],
+        suggestedFix: 'Pass a complete snapshot object.',
+      });
+    }
+  }
+  if (!Array.isArray(pneuRaw.activeSensorLabels)) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'INVALID_SIM_SNAPSHOT',
+      message: 'initialSnapshot.pneumatic.activeSensorLabels must be an array.',
+      offendingIds: [],
+      suggestedFix: 'Pass a complete snapshot object.',
+    });
+  }
+
+  for (const field of [
+    'coilOutputsByLabel',
+    'relayCoilById',
+    'solenoidsByLabel',
+    'solenoidsById',
+    'lampsById',
+    'timerElapsedMs',
+    'offDelayRemainingMs',
+    'counterCounts',
+    'counterPrevPulse',
+    'detentLatched',
+  ]) {
+    if (!isPlainRecord(elecRaw[field])) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'INVALID_SIM_SNAPSHOT',
+        message: `initialSnapshot.electrical.${field} is missing or invalid.`,
+        offendingIds: [],
+        suggestedFix: 'Pass a complete snapshot object.',
+      });
+    }
+  }
+
+  const cylinders = copySafeEntryRecord<CylinderRuntimeState>(
+    pneuRaw.cylinders as Record<string, unknown>,
+    (v) => {
+      if (!isPlainRecord(v)) return null;
+      if (typeof v.id !== 'string' || typeof v.label !== 'string' || typeof v.strokeMm !== 'number' || typeof v.positionMm !== 'number' || typeof v.velocityMmPerS !== 'number') {
+        return null;
+      }
+      if (v.strokeMm <= 0 || v.positionMm < 0) return null;
+      const unit: 'mm' | 'deg' = v.unit === 'deg' ? 'deg' : 'mm';
+      const lastMotionState: 'idle' | 'extending' | 'retracting' =
+        v.lastMotionState === 'extending' || v.lastMotionState === 'retracting' ? v.lastMotionState : 'idle';
+      const lastEndReached: 'retracted' | 'extended' | 'mid' =
+        v.lastEndReached === 'extended' || v.lastEndReached === 'retracted' ? v.lastEndReached : 'mid';
+      return {
+        id: v.id,
+        label: v.label,
+        strokeMm: v.strokeMm,
+        unit,
+        positionMm: v.positionMm,
+        velocityMmPerS: v.velocityMmPerS,
+        lastMotionState,
+        lastEndReached,
+        activeMarkers: Array.isArray(v.activeMarkers) ? v.activeMarkers.filter((m): m is string => typeof m === 'string') : [],
+        exhaustBlockedReported: Boolean(v.exhaustBlockedReported),
+        overloadStallReported: Boolean(v.overloadStallReported),
+      };
+    },
+    'pneumatic.cylinders',
+  );
+
+  const valves = copySafeEntryRecord<ValveRuntimeState>(
+    pneuRaw.valves as Record<string, unknown>,
+    (v) => {
+      if (!isPlainRecord(v)) return null;
+      if (typeof v.id !== 'string' || typeof v.label !== 'string') return null;
+      if (v.state !== 'left' && v.state !== 'center' && v.state !== 'right') return null;
+      if (typeof v.pilotLeftBar !== 'number' || typeof v.pilotRightBar !== 'number') return null;
+      return {
+        id: v.id,
+        label: v.label,
+        state: v.state,
+        pilotLeftBar: v.pilotLeftBar,
+        pilotRightBar: v.pilotRightBar,
+        opposingPilotActive: Boolean(v.opposingPilotActive),
+        detentLatched: Boolean(v.detentLatched),
+        leftDetentLatched: typeof v.leftDetentLatched === 'boolean' ? v.leftDetentLatched : Boolean(v.detentLatched),
+        rightDetentLatched: typeof v.rightDetentLatched === 'boolean' ? v.rightDetentLatched : false,
+      };
+    },
+    'pneumatic.valves',
+  );
+
+  const sensorDir: Record<string, 'extending' | 'retracting' | 'idle'> = createNullProtoRecord();
+  for (const [k, v] of Object.entries(pneuRaw.sensorDirectionByLabel as Record<string, unknown>)) {
+    if (!isForbiddenProtoKey(k) && (v === 'extending' || v === 'retracting' || v === 'idle')) {
+      sensorDir[k] = v;
+    }
+  }
+
+  const pneumatic: PneumaticState = {
+    cylinders,
+    valves,
+    vacuum: copySafeEntryRecord(
+      pneuRaw.vacuum as Record<string, unknown>,
+      (v) =>
+        isPlainRecord(v) && typeof v.id === 'string' && typeof v.label === 'string' && typeof v.pressureBar === 'number'
+          ? { id: v.id, label: v.label, pressureBar: v.pressureBar, gripped: Boolean(v.gripped) }
+          : null,
+      'pneumatic.vacuum',
+    ),
+    pressureSwitches: copySafeEntryRecord(
+      pneuRaw.pressureSwitches as Record<string, unknown>,
+      (v) =>
+        isPlainRecord(v) && typeof v.id === 'string' && typeof v.label === 'string' && typeof v.pressureBar === 'number' && typeof v.thresholdBar === 'number'
+          ? { id: v.id, label: v.label, pressureBar: v.pressureBar, thresholdBar: v.thresholdBar, triggered: Boolean(v.triggered) }
+          : null,
+      'pneumatic.pressureSwitches',
+    ),
+    gauges: copySafeEntryRecord(
+      pneuRaw.gauges as Record<string, unknown>,
+      (v) =>
+        isPlainRecord(v) && typeof v.id === 'string' && typeof v.label === 'string' && typeof v.pressureBar === 'number'
+          ? { id: v.id, label: v.label, pressureBar: v.pressureBar }
+          : null,
+      'pneumatic.gauges',
+    ),
+    airMotors: isPlainRecord(pneuRaw.airMotors)
+      ? copySafeEntryRecord<AirMotorRuntimeState>(
+          pneuRaw.airMotors as Record<string, unknown>,
+          (v) => {
+            if (!isPlainRecord(v) || typeof v.id !== 'string' || typeof v.label !== 'string' || typeof v.rpm !== 'number') {
+              return null;
+            }
+            const direction: 'cw' | 'ccw' | 'stopped' =
+              v.direction === 'cw' || v.direction === 'ccw' ? v.direction : 'stopped';
+            return {
+              id: v.id,
+              label: v.label,
+              rpm: v.rpm,
+              direction,
+              exhaustBlockedReported: Boolean(v.exhaustBlockedReported),
+            };
+          },
+          'pneumatic.airMotors',
+        )
+      : createNullProtoRecord(),
+    trappedPressures: isPlainRecord(pneuRaw.trappedPressures)
+      ? copySafeNumberRecord(pneuRaw.trappedPressures as Record<string, unknown>)
+      : createNullProtoRecord(),
+    portPressures: copySafeNumberRecord(pneuRaw.portPressures as Record<string, unknown>),
+    timeDelayElapsedMs: copySafeNumberRecord(pneuRaw.timeDelayElapsedMs as Record<string, unknown>),
+    activeSensorLabels: new Set(pneuRaw.activeSensorLabels.filter((x): x is string => typeof x === 'string')),
+    sensorDirectionByLabel: sensorDir,
+  };
+
+  const electrical = {
+    coilOutputsByLabel: copySafeBoolRecord(elecRaw.coilOutputsByLabel as Record<string, unknown>),
+    relayCoilById: copySafeBoolRecord(elecRaw.relayCoilById as Record<string, unknown>),
+    solenoidsByLabel: copySafeBoolRecord(elecRaw.solenoidsByLabel as Record<string, unknown>),
+    solenoidsById: copySafeBoolRecord(elecRaw.solenoidsById as Record<string, unknown>),
+    lampsById: copySafeBoolRecord(elecRaw.lampsById as Record<string, unknown>),
+    timerElapsedMs: copySafeNumberRecord(elecRaw.timerElapsedMs as Record<string, unknown>),
+    offDelayRemainingMs: copySafeNumberRecord(elecRaw.offDelayRemainingMs as Record<string, unknown>),
+    timerWasPowered: isPlainRecord(elecRaw.timerWasPowered)
+      ? copySafeBoolRecord(elecRaw.timerWasPowered as Record<string, unknown>)
+      : createNullProtoRecord<boolean>(),
+    counterCounts: copySafeNumberRecord(elecRaw.counterCounts as Record<string, unknown>),
+    counterPrevPulse: copySafeBoolRecord(elecRaw.counterPrevPulse as Record<string, unknown>),
+    detentLatched: copySafeBoolRecord(elecRaw.detentLatched as Record<string, unknown>),
+  };
+
+  return {
+    nextTick: snapshot.nextTick,
+    elapsedMs: snapshot.elapsedMs,
+    heldInputs: new Set(snapshot.heldInputs.filter((s): s is string => typeof s === 'string')),
+    processedInputIndices: new Set(
+      snapshot.processedInputIndices.filter((n): n is number => typeof n === 'number' && Number.isInteger(n)),
+    ),
+    observedSequence: snapshot.observedSequence.filter((s): s is string => typeof s === 'string'),
+    pneumatic,
+    electrical,
+  };
 }
 
-function validateInitialStateOverrides(raw: unknown): SimInitialStateOverrides {
-  if (!isPlainRecord(raw)) {
+function validateAndApplyInitialOverrides(
+  overrides: SimInitialStateOverrides | undefined,
+  pneuState: PneumaticState,
+  elecState: ReturnType<typeof createInitialElectricalState>,
+  normDoc: CircuitDocument,
+): void {
+  if (!overrides) return;
+  if (!isPlainRecord(overrides)) {
     throw new EngineeringError({
       category: 'InvalidTopology',
       code: 'INVALID_INITIAL_STATE_OVERRIDES',
       message: 'initialStateOverrides must be a plain object.',
       offendingIds: [],
-      suggestedFix: 'Pass an object with optional cylinderPositionsMm, detentStates, timerElapsedMs, or counterCounts maps.',
+      suggestedFix: 'Pass valid initialStateOverrides fields.',
     });
   }
-  const checkNumericMap = (key: string, allowNegative: boolean): void => {
-    const mapVal = raw[key];
-    if (mapVal === undefined) return;
-    if (!isPlainRecord(mapVal)) {
+
+  if (overrides.cylinderPositionsMm) {
+    if (!isPlainRecord(overrides.cylinderPositionsMm)) {
       throw new EngineeringError({
         category: 'InvalidTopology',
         code: 'INVALID_INITIAL_STATE_OVERRIDES',
-        message: `initialStateOverrides.${key} must be a record of component/label -> finite number.`,
+        message: 'initialStateOverrides.cylinderPositionsMm must be a plain object.',
         offendingIds: [],
-        suggestedFix: `Provide an object mapping IDs/labels to finite numbers for ${key}.`,
+        suggestedFix: 'Map cylinder ID or label to a finite non-negative position.',
       });
     }
-    for (const [k, v] of Object.entries(mapVal)) {
-      if (typeof v !== 'number' || !Number.isFinite(v) || (!allowNegative && v < 0)) {
+    for (const [key, pos] of Object.entries(overrides.cylinderPositionsMm)) {
+      if (isForbiddenProtoKey(key)) continue;
+      if (typeof pos !== 'number' || !Number.isFinite(pos) || pos < 0) {
         throw new EngineeringError({
           category: 'InvalidTopology',
           code: 'INVALID_INITIAL_STATE_OVERRIDES',
-          message: `initialStateOverrides.${key}["${k}"] must be a finite ${allowNegative ? 'number' : 'non-negative number'}.`,
-          offendingIds: [k],
-          suggestedFix: `Set initialStateOverrides.${key}["${k}"] to a valid finite ${allowNegative ? 'number' : 'value >= 0'}.`,
+          message: `Invalid initial cylinder position "${String(pos)}" for "${key}".`,
+          offendingIds: [key],
+          suggestedFix: 'Specify a finite number >= 0 within the cylinder stroke.',
         });
       }
+      for (const cs of Object.values(pneuState.cylinders)) {
+        if (cs.id === key || cs.label === key) {
+          if (pos > cs.strokeMm) {
+            throw new EngineeringError({
+              category: 'InvalidTopology',
+              code: 'INVALID_INITIAL_STATE_OVERRIDES',
+              message: `Initial position ${pos}${cs.unit} for "${key}" exceeds stroke ${cs.strokeMm}${cs.unit}.`,
+              offendingIds: [cs.id],
+              suggestedFix: `Set initial position within [0, ${cs.strokeMm}].`,
+            });
+          }
+          cs.positionMm = pos;
+          cs.lastEndReached = pos <= 0.2 ? 'retracted' : pos >= cs.strokeMm - 0.2 ? 'extended' : 'mid';
+        }
+      }
     }
-  };
-  checkNumericMap('cylinderPositionsMm', false);
-  checkNumericMap('timerElapsedMs', false);
-  checkNumericMap('counterCounts', false);
-  if (raw.detentStates !== undefined) {
-    if (!isPlainRecord(raw.detentStates)) {
+  }
+
+  if (overrides.detentStates) {
+    if (!isPlainRecord(overrides.detentStates)) {
       throw new EngineeringError({
         category: 'InvalidTopology',
         code: 'INVALID_INITIAL_STATE_OVERRIDES',
-        message: 'initialStateOverrides.detentStates must be a record of component/label -> boolean.',
+        message: 'initialStateOverrides.detentStates must be a plain object.',
         offendingIds: [],
-        suggestedFix: 'Provide boolean values for each detentStates entry.',
+        suggestedFix: 'Map switch/valve ID or label to a boolean.',
       });
     }
-    for (const [k, v] of Object.entries(raw.detentStates)) {
-      if (typeof v !== 'boolean') {
+    for (const [key, val] of Object.entries(overrides.detentStates)) {
+      if (isForbiddenProtoKey(key)) continue;
+      if (typeof val !== 'boolean') {
         throw new EngineeringError({
           category: 'InvalidTopology',
           code: 'INVALID_INITIAL_STATE_OVERRIDES',
-          message: `initialStateOverrides.detentStates["${k}"] must be a boolean.`,
-          offendingIds: [k],
-          suggestedFix: `Set initialStateOverrides.detentStates["${k}"] to true or false.`,
+          message: `Invalid detentState "${String(val)}" for "${key}" (expected boolean).`,
+          offendingIds: [key],
+          suggestedFix: 'Use true or false.',
         });
+      }
+      for (const vs of Object.values(pneuState.valves)) {
+        if (vs.id === key || vs.label === key) {
+          vs.detentLatched = val;
+          vs.leftDetentLatched = val;
+          if (val) vs.rightDetentLatched = false;
+        }
+      }
+      for (const comp of normDoc.components) {
+        if ((comp.id === key || comp.label === key) && hasOwn(elecState.detentLatched, comp.id)) {
+          elecState.detentLatched[comp.id] = val;
+        }
       }
     }
   }
-  return raw as SimInitialStateOverrides;
-}
 
-function isMarkerActiveAt(
-  m: { positionMm: number; toleranceMm?: number; beginMm?: number; endMm?: number },
-  pos: number,
-): boolean {
-  if (typeof m.beginMm === 'number' || typeof m.endMm === 'number') {
-    const lo = typeof m.beginMm === 'number' ? m.beginMm : m.positionMm;
-    const hi = typeof m.endMm === 'number' ? m.endMm : m.positionMm;
-    return pos >= Math.min(lo, hi) - 0.001 && pos <= Math.max(lo, hi) + 0.001;
+  if (overrides.timerElapsedMs) {
+    if (!isPlainRecord(overrides.timerElapsedMs)) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'INVALID_INITIAL_STATE_OVERRIDES',
+        message: 'initialStateOverrides.timerElapsedMs must be a plain object.',
+        offendingIds: [],
+        suggestedFix: 'Map timer ID or label to non-negative ms.',
+      });
+    }
+    for (const [key, ms] of Object.entries(overrides.timerElapsedMs)) {
+      if (isForbiddenProtoKey(key)) continue;
+      if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) {
+        throw new EngineeringError({
+          category: 'InvalidTopology',
+          code: 'INVALID_INITIAL_STATE_OVERRIDES',
+          message: `Invalid timerElapsedMs "${String(ms)}" for "${key}".`,
+          offendingIds: [key],
+          suggestedFix: 'Use finite number >= 0.',
+        });
+      }
+      for (const comp of normDoc.components) {
+        if (comp.id === key || comp.label === key) {
+          if (hasOwn(elecState.timerElapsedMs, comp.id)) elecState.timerElapsedMs[comp.id] = ms;
+          if (hasOwn(pneuState.timeDelayElapsedMs, comp.id)) pneuState.timeDelayElapsedMs[comp.id] = ms;
+        }
+      }
+    }
   }
-  const tol = m.toleranceMm ?? 2;
-  return Math.abs(pos - m.positionMm) <= tol;
-}
 
-function serializeSnapshot(
-  nextTick: number,
-  elapsedMs: number,
-  heldInputs: Set<string>,
-  processedInputIdx: Set<number>,
-  observedSequence: string[],
-  pneuState: PneumaticState,
-  elecState: ElectricalState,
-): SimSnapshot {
-  return {
-    nextTick,
-    elapsedMs,
-    heldInputs: [...heldInputs],
-    processedInputIndices: [...processedInputIdx],
-    observedSequence: [...observedSequence],
-    pneumatic: {
-      cylinders: structuredClone(pneuState.cylinders),
-      valves: structuredClone(pneuState.valves),
-      vacuum: structuredClone(pneuState.vacuum),
-      pressureSwitches: structuredClone(pneuState.pressureSwitches),
-      gauges: structuredClone(pneuState.gauges),
-      portPressures: { ...pneuState.portPressures },
-      timeDelayElapsedMs: { ...pneuState.timeDelayElapsedMs },
-      activeSensorLabels: [...pneuState.activeSensorLabels],
-      sensorDirectionByLabel: { ...pneuState.sensorDirectionByLabel },
-    },
-    electrical: structuredClone(elecState),
-  };
+  if (overrides.counterCounts) {
+    if (!isPlainRecord(overrides.counterCounts)) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'INVALID_INITIAL_STATE_OVERRIDES',
+        message: 'initialStateOverrides.counterCounts must be a plain object.',
+        offendingIds: [],
+        suggestedFix: 'Map counter ID or label to non-negative integer.',
+      });
+    }
+    for (const [key, count] of Object.entries(overrides.counterCounts)) {
+      if (isForbiddenProtoKey(key)) continue;
+      if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) {
+        throw new EngineeringError({
+          category: 'InvalidTopology',
+          code: 'INVALID_INITIAL_STATE_OVERRIDES',
+          message: `Invalid counterCounts "${String(count)}" for "${key}".`,
+          offendingIds: [key],
+          suggestedFix: 'Use finite number >= 0.',
+        });
+      }
+      for (const comp of normDoc.components) {
+        if ((comp.id === key || comp.label === key) && hasOwn(elecState.counterCounts, comp.id)) {
+          elecState.counterCounts[comp.id] = Math.round(count);
+        }
+      }
+    }
+  }
 }
 
 export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {}): SimResult {
   const { document: doc } = normalizeCircuitTopology(rawDoc);
-  const stepMs = Math.max(2, Math.min(options.stepMs ?? 10, 100));
-  const durationMs = Math.max(stepMs, Math.min(options.durationMs ?? 5000, 60_000));
-  const inputs: SimInputEvent[] = options.inputs ?? [];
-  const includeSamples = options.includeSamples ?? false;
-  const includeSnapshot = options.includeSnapshot ?? false;
-  const sampleIntervalMs = Math.max(stepMs, options.sampleIntervalMs ?? 100);
-  const timeFactor =
-    typeof options.timeFactor === 'number' && Number.isFinite(options.timeFactor) && options.timeFactor > 0
-      ? options.timeFactor
-      : 1;
+  const rawStep = options.stepMs ?? 10;
+  const rawDur = options.durationMs ?? 3000;
 
-  const elecTopology = buildElectricalStaticTopology(doc);
-  const pneuTopology = buildPneumaticStaticTopology(doc);
-
-  let elecState: ElectricalState;
-  let pneuState: PneumaticState;
-  let startTick = 0;
-  let endTick = Math.floor(durationMs / stepMs);
-  const heldInputs = new Set<string>();
-  const processedInputIdx = new Set<number>();
-  const observedSequence: string[] = [];
-
-  if (options.initialSnapshot !== undefined) {
-    const snap = validateSimSnapshot(options.initialSnapshot);
-    startTick = snap.nextTick;
-    const ticksToRun = Math.max(1, Math.floor(durationMs / stepMs));
-    endTick = startTick + ticksToRun - 1;
-    for (const h of snap.heldInputs) heldInputs.add(h);
-    for (const idx of snap.processedInputIndices) processedInputIdx.add(idx);
-    observedSequence.push(...snap.observedSequence);
-    pneuState = {
-      cylinders: structuredClone(snap.pneumatic.cylinders),
-      valves: structuredClone(snap.pneumatic.valves),
-      vacuum: structuredClone(snap.pneumatic.vacuum),
-      pressureSwitches: structuredClone(snap.pneumatic.pressureSwitches),
-      gauges: structuredClone(snap.pneumatic.gauges),
-      portPressures: { ...snap.pneumatic.portPressures },
-      timeDelayElapsedMs: { ...snap.pneumatic.timeDelayElapsedMs },
-      activeSensorLabels: new Set(snap.pneumatic.activeSensorLabels),
-      sensorDirectionByLabel: { ...snap.pneumatic.sensorDirectionByLabel },
-    };
-    elecState = structuredClone(snap.electrical);
-  } else {
-    elecState = createInitialElectricalState(doc);
-    pneuState = createInitialPneumaticState(doc);
-
-    // Apply non-destructive FluidSIM 4.5 initial-state overrides
-    const overrides =
-      options.initialStateOverrides !== undefined
-        ? validateInitialStateOverrides(options.initialStateOverrides)
-        : undefined;
-    if (overrides) {
-      if (overrides.cylinderPositionsMm) {
-        pneuState.activeSensorLabels.clear();
-        for (const k of Object.keys(pneuState.sensorDirectionByLabel)) {
-          delete pneuState.sensorDirectionByLabel[k];
-        }
-        for (const c of doc.components) {
-          const cs = pneuState.cylinders[c.id];
-          if (!cs) continue;
-          const ov =
-            overrides.cylinderPositionsMm[c.id] ??
-            (c.label ? overrides.cylinderPositionsMm[c.label] : undefined);
-          if (typeof ov === 'number' && Number.isFinite(ov)) {
-            cs.positionMm = Math.max(0, Math.min(cs.strokeMm, ov));
-            cs.lastEndReached =
-              cs.positionMm <= 0.5
-                ? 'retracted'
-                : cs.positionMm >= cs.strokeMm - 0.5
-                  ? 'extended'
-                  : 'mid';
-          }
-          cs.activeMarkers = [];
-          for (const m of c.distanceRule ?? []) {
-            if (isMarkerActiveAt(m, cs.positionMm)) {
-              cs.activeMarkers.push(m.label);
-              pneuState.activeSensorLabels.add(m.label);
-              pneuState.sensorDirectionByLabel[m.label] = 'idle';
-            }
-          }
-        }
-      }
-      if (overrides.detentStates) {
-        for (const c of doc.components) {
-          const ov =
-            overrides.detentStates[c.id] ??
-            (c.label ? overrides.detentStates[c.label] : undefined);
-          if (typeof ov === 'boolean') {
-            if (c.params.detent === true) {
-              elecState.detentLatched[c.id] = ov;
-            }
-            if (pneuState.valves[c.id] && (c.leftActuation?.type === 'detent' || c.rightActuation?.type === 'detent')) {
-              pneuState.valves[c.id].detentLatched = ov;
-            }
-          }
-        }
-      }
-      if (overrides.timerElapsedMs) {
-        for (const c of doc.components) {
-          const ov =
-            overrides.timerElapsedMs[c.id] ??
-            (c.label ? overrides.timerElapsedMs[c.label] : undefined);
-          if (typeof ov === 'number' && Number.isFinite(ov) && ov >= 0) {
-            if (c.type === 'timer_relay_on_delay') {
-              elecState.timerElapsedMs[c.id] = ov;
-            } else if (c.type === 'timer_relay_off_delay') {
-              elecState.offDelayRemainingMs[c.id] = ov;
-            } else if (c.type === 'time_delay_valve') {
-              pneuState.timeDelayElapsedMs[c.id] = ov;
-            }
-          }
-        }
-      }
-      if (overrides.counterCounts) {
-        for (const c of doc.components) {
-          const ov =
-            overrides.counterCounts[c.id] ??
-            (c.label ? overrides.counterCounts[c.label] : undefined);
-          if (typeof ov === 'number' && Number.isFinite(ov) && ov >= 0 && c.type === 'electrical_counter') {
-            elecState.counterCounts[c.id] = Math.floor(ov);
-          }
-        }
-      }
-    }
+  if (typeof rawStep !== 'number' || !Number.isFinite(rawStep) || rawStep < 1) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'INVALID_SIM_OPTIONS',
+      message: `stepMs must be a finite number >= 1 ms (got ${String(rawStep)}).`,
+      offendingIds: [],
+      suggestedFix: 'Pass stepMs >= 1 (recommended: 10 ms).',
+    });
+  }
+  if (typeof rawDur !== 'number' || !Number.isFinite(rawDur) || rawDur < 0) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'INVALID_SIM_OPTIONS',
+      message: `durationMs must be a finite number >= 0 ms (got ${String(rawDur)}).`,
+      offendingIds: [],
+      suggestedFix: 'Pass durationMs >= 0.',
+    });
   }
 
-  const events: SimEventRecord[] = [];
-  const samples: SimSample[] = [];
-  const diagnostics: SimDiagnostic[] = [];
+  const stepMs = rawStep;
+  const durationMs = rawDur;
+  const sampleIntervalMs = Math.max(stepMs, options.sampleIntervalMs ?? 50);
+  const includeSamples = options.includeSamples ?? false;
+  const supplyPressureBar = options.supplyPressureBar;
+  const timeFactor = options.timeFactor ?? 1;
 
-  // Track State Diagram summary metrics continuously (even when includeSamples=false)
+  const isResumed = options.initialSnapshot !== undefined;
+  let startTick = 0;
+  let pneuState: PneumaticState;
+  let elecState: ReturnType<typeof createInitialElectricalState>;
+  let heldInputs = new Set<string>();
+  let processedInputIndices = new Set<number>();
+  let observedSequence: string[] = [];
+
+  const pneuTopo = buildPneumaticStaticTopology(doc);
+  const elecTopo = buildElectricalStaticTopology(doc);
+
+  if (isResumed) {
+    const restored = validateAndRestoreSnapshot(options.initialSnapshot!);
+    startTick = restored.nextTick;
+    pneuState = restored.pneumatic;
+    elecState = restored.electrical;
+    heldInputs = restored.heldInputs;
+    processedInputIndices = restored.processedInputIndices;
+    observedSequence = restored.observedSequence;
+  } else {
+    pneuState = createInitialPneumaticState(doc);
+    elecState = createInitialElectricalState(doc);
+  }
+
+  validateAndApplyInitialOverrides(options.initialStateOverrides, pneuState, elecState, doc);
+  evaluateCylinderMarkers(pneuTopo, pneuState, startTick, startTick * stepMs, [], false);
+
+  const ticksToRun = isResumed ? Math.floor(durationMs / stepMs) : Math.floor(durationMs / stepMs) + 1;
+  if (ticksToRun > MAX_SIM_TICKS_PER_CALL) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'SIMULATION_TICK_LIMIT_EXCEEDED',
+      message: `Requested simulation requires ${ticksToRun} ticks, exceeding maximum ${MAX_SIM_TICKS_PER_CALL} ticks per call.`,
+      offendingIds: [],
+      suggestedFix: `Reduce durationMs (${durationMs}) or increase stepMs (${stepMs}), or chunk via includeSnapshot/initialSnapshot.`,
+    });
+  }
+
+  const endTick = startTick + ticksToRun;
+  const inputEvents = options.inputs ?? [];
+  const allEvents: SimEventRecord[] = [];
+  const allDiagnostics: SimDiagnostic[] = [];
+  const samples: SimSample[] = [];
+  const sampleStride = Math.max(1, Math.round(sampleIntervalMs / stepMs));
+
+  const timerIds = doc.components.filter(
+    (c) => c.type === 'timer_relay_on_delay' || c.type === 'timer_relay_off_delay',
+  );
+  const counterIds = doc.components.filter((c) => c.type === 'electrical_counter');
+
   let peakPressureBar = 0;
   let minVacuumBar = 0;
   let totalSwitchTransitions = 0;
   let sensorActivationCount = 0;
-  const actuatorBounds: Record<string, { min: number; max: number; peakSpeed: number }> = {};
-  for (const [cid, cs] of Object.entries(pneuState.cylinders)) {
-    actuatorBounds[cid] = {
-      min: cs.positionMm,
-      max: cs.positionMm,
-      peakSpeed: Math.abs(cs.velocityMmPerS),
-    };
-  }
+  const peakSpeedByCyl = new Map<string, number>();
+  const minPosByCyl = new Map<string, number>();
+  const maxPosByCyl = new Map<string, number>();
 
-  // Track previous electrical states for concise edge-only event logging
-  const prevRelays: Record<string, boolean> = { ...elecState.relayCoilById };
-  const prevSolenoids: Record<string, boolean> = { ...elecState.solenoidsById };
-  const prevSensors = new Set<string>(pneuState.activeSensorLabels);
+  let abortedEarly = false;
+  let lastExecutedTick = startTick;
 
-  const compByLabelOrId = (labelOrId: string) =>
-    doc.components.filter(
-      (c) =>
-        c.id === labelOrId ||
-        c.label === labelOrId ||
-        c.leftActuation?.label === labelOrId ||
-        c.rightActuation?.label === labelOrId,
-    );
-
-  let lastExecutedTick = startTick - 1;
-
-  for (let tick = startTick; tick <= endTick; tick++) {
+  for (let tick = startTick; tick < endTick; tick++) {
     lastExecutedTick = tick;
     const timeMs = tick * stepMs;
+    const justPressedInputs = new Set<string>();
 
-    // 1. Evaluate active scripted inputs for this tick
-    const pressedThisTick = new Set<string>(heldInputs);
-
-    inputs.forEach((ev, idx) => {
-      if (ev.action === 'press') {
-        const endMs = ev.atMs + (ev.durationMs ?? 200);
-        if (timeMs >= ev.atMs && timeMs < endMs) {
-          pressedThisTick.add(ev.label);
-        }
-        if (timeMs >= ev.atMs && !processedInputIdx.has(idx)) {
-          processedInputIdx.add(idx);
-          for (const c of compByLabelOrId(ev.label)) {
-            if (c.params.detent === true) {
-              elecState.detentLatched[c.id] = !elecState.detentLatched[c.id];
-            }
-            if (pneuState.valves[c.id] && (c.leftActuation?.type === 'detent' || c.rightActuation?.type === 'detent')) {
-              pneuState.valves[c.id].detentLatched = !pneuState.valves[c.id].detentLatched;
-            }
-          }
-          events.push({
+    for (let idx = 0; idx < inputEvents.length; idx++) {
+      if (processedInputIndices.has(idx)) continue;
+      const ev = inputEvents[idx];
+      if (ev.atMs <= timeMs) {
+        processedInputIndices.add(idx);
+        if (ev.action === 'press' || ev.action === 'hold') {
+          heldInputs.add(ev.label);
+          justPressedInputs.add(ev.label);
+          allEvents.push({
             tick,
             timeMs,
             kind: 'input',
             componentId: ev.label,
             label: ev.label,
-            detail: `Input "${ev.label}" pressed (${ev.durationMs ?? 200}ms)`,
+            detail: `${ev.label} ${ev.action} at t=${timeMs}ms`,
+          });
+        } else if (ev.action === 'release') {
+          heldInputs.delete(ev.label);
+          allEvents.push({
+            tick,
+            timeMs,
+            kind: 'input',
+            componentId: ev.label,
+            label: ev.label,
+            detail: `${ev.label} released at t=${timeMs}ms`,
+          });
+        } else if (ev.action === 'toggle') {
+          if (heldInputs.has(ev.label)) heldInputs.delete(ev.label);
+          else heldInputs.add(ev.label);
+          justPressedInputs.add(ev.label);
+          allEvents.push({
+            tick,
+            timeMs,
+            kind: 'input',
+            componentId: ev.label,
+            label: ev.label,
+            detail: `${ev.label} toggled at t=${timeMs}ms`,
           });
         }
-      } else if (ev.action === 'hold' && timeMs >= ev.atMs && !processedInputIdx.has(idx)) {
-        processedInputIdx.add(idx);
-        heldInputs.add(ev.label);
-        pressedThisTick.add(ev.label);
-        for (const c of compByLabelOrId(ev.label)) {
-          if (c.params.detent === true) elecState.detentLatched[c.id] = true;
-          if (pneuState.valves[c.id] && (c.leftActuation?.type === 'detent' || c.rightActuation?.type === 'detent')) {
-            pneuState.valves[c.id].detentLatched = true;
-          }
-        }
-        events.push({
-          tick,
-          timeMs,
-          kind: 'input',
-          componentId: ev.label,
-          label: ev.label,
-          detail: `Input "${ev.label}" held active`,
-        });
-      } else if (ev.action === 'release' && timeMs >= ev.atMs && !processedInputIdx.has(idx)) {
-        processedInputIdx.add(idx);
-        heldInputs.delete(ev.label);
-        pressedThisTick.delete(ev.label);
-        for (const c of compByLabelOrId(ev.label)) {
-          if (c.params.detent === true) elecState.detentLatched[c.id] = false;
-          if (pneuState.valves[c.id] && (c.leftActuation?.type === 'detent' || c.rightActuation?.type === 'detent')) {
-            pneuState.valves[c.id].detentLatched = false;
-          }
-        }
-        events.push({
-          tick,
-          timeMs,
-          kind: 'input',
-          componentId: ev.label,
-          label: ev.label,
-          detail: `Input "${ev.label}" released`,
-        });
-      } else if (ev.action === 'toggle' && timeMs >= ev.atMs && !processedInputIdx.has(idx)) {
-        processedInputIdx.add(idx);
-        if (heldInputs.has(ev.label)) heldInputs.delete(ev.label);
-        else heldInputs.add(ev.label);
-        for (const c of compByLabelOrId(ev.label)) {
-          if (c.params.detent === true) {
-            elecState.detentLatched[c.id] = !elecState.detentLatched[c.id];
-          }
-          if (pneuState.valves[c.id] && (c.leftActuation?.type === 'detent' || c.rightActuation?.type === 'detent')) {
-            pneuState.valves[c.id].detentLatched = !pneuState.valves[c.id].detentLatched;
-          }
-        }
-        events.push({
-          tick,
-          timeMs,
-          kind: 'input',
-          componentId: ev.label,
-          label: ev.label,
-          detail: `Input "${ev.label}" toggled`,
-        });
       }
-    });
+    }
 
-    // 2. Step electrical ladder solver (uses current active cylinder sensors)
+    // Handle timed auto-release for 'press' events with durationMs
+    for (let idx = 0; idx < inputEvents.length; idx++) {
+      const ev = inputEvents[idx];
+      if (
+        ev.action === 'press' &&
+        ev.durationMs !== undefined &&
+        processedInputIndices.has(idx) &&
+        timeMs >= ev.atMs + ev.durationMs &&
+        heldInputs.has(ev.label)
+      ) {
+        // Check if another active press holds the same label
+        const stillHeld = inputEvents.some(
+          (other, j) =>
+            j !== idx &&
+            other.label === ev.label &&
+            other.atMs <= timeMs &&
+            (other.action === 'hold' ||
+              (other.action === 'press' &&
+                (other.durationMs === undefined || timeMs < other.atMs + other.durationMs))),
+        );
+        if (!stillHeld) {
+          heldInputs.delete(ev.label);
+        }
+      }
+    }
+
     const elecOut = stepElectricalSolver({
-      doc,
+      topology: elecTopo,
       state: elecState,
       stepMs,
       tick,
       timeMs,
-      pressedInputs: pressedThisTick,
       activeSensorLabels: pneuState.activeSensorLabels,
-      topology: elecTopology,
+      heldInputs,
+      justPressedInputs,
     });
 
-    for (const d of elecOut.diagnostics) {
-      diagnostics.push(d);
-      events.push({
-        tick,
-        timeMs,
-        kind: 'diagnostic',
-        componentId: d.offendingIds[0] ?? 'electrical',
-        detail: `${d.code}: ${d.message}`,
-      });
+    if (elecOut.diagnostics.length > 0) {
+      allDiagnostics.push(...elecOut.diagnostics);
     }
 
-    // Record relay / solenoid state transitions
-    for (const c of doc.components) {
-      if (
-        c.type === 'relay_coil' ||
-        c.type === 'timer_relay_on_delay' ||
-        c.type === 'timer_relay_off_delay' ||
-        c.type === 'electrical_counter'
-      ) {
-        const cur = elecState.relayCoilById[c.id] ?? false;
-        if (prevRelays[c.id] !== cur) {
-          prevRelays[c.id] = cur;
-          totalSwitchTransitions++;
-          events.push({
-            tick,
-            timeMs,
-            kind: cur ? 'relay_energized' : 'relay_deenergized',
-            componentId: c.id,
-            label: c.label,
-            detail: `Relay ${c.label ?? c.id} ${cur ? 'energized' : 'de-energized'}`,
-          });
-        }
-      } else if (c.type === 'valve_solenoid') {
-        const cur = elecState.solenoidsById[c.id] ?? false;
-        if (prevSolenoids[c.id] !== cur) {
-          prevSolenoids[c.id] = cur;
-          totalSwitchTransitions++;
-          events.push({
-            tick,
-            timeMs,
-            kind: cur ? 'solenoid_energized' : 'solenoid_deenergized',
-            componentId: c.id,
-            label: c.label,
-            detail: `Solenoid ${c.label ?? c.id} ${cur ? 'energized' : 'de-energized'}`,
-          });
-        }
-      }
+    if (elecOut.chatterAborted || elecOut.shortCircuitAborted) {
+      abortedEarly = true;
+      break;
     }
 
-    // 3. Step pneumatic solver (uses current solenoid states & inputs)
     const pneuOut = stepPneumaticSolver({
-      doc,
+      topology: pneuTopo,
       state: pneuState,
       stepMs,
       tick,
       timeMs,
-      pressedInputs: pressedThisTick,
+      supplyPressureBar,
       solenoidsByLabel: elecState.solenoidsByLabel,
-      supplyPressureOverrideBar: options.supplyPressureBar,
-      topology: pneuTopology,
+      heldInputs,
+      justPressedInputs,
     });
 
-    for (const d of pneuOut.diagnostics) {
-      diagnostics.push(d);
-      events.push({
-        tick,
-        timeMs,
-        kind: 'diagnostic',
-        componentId: d.offendingIds[0] ?? 'pneumatic',
-        detail: `${d.code}: ${d.message}`,
-      });
+    if (pneuOut.diagnostics.length > 0) {
+      allDiagnostics.push(...pneuOut.diagnostics);
     }
 
-    for (const ev of pneuOut.events) {
-      if (ev.kind === 'valve_switched') totalSwitchTransitions++;
-      events.push({
-        tick,
-        timeMs,
-        kind: ev.kind,
-        componentId: ev.componentId,
-        label: ev.label,
-        detail: ev.detail,
-      });
-      if (ev.sequenceToken) {
-        observedSequence.push(ev.sequenceToken);
+    for (const pev of pneuOut.events) {
+      allEvents.push(pev);
+      if (pev.kind === 'cylinder_start_extend' && pev.label) {
+        observedSequence.push(`${pev.label}+`);
+      } else if (pev.kind === 'cylinder_start_retract' && pev.label) {
+        observedSequence.push(`${pev.label}-`);
+      } else if (pev.kind === 'valve_switched') {
+        totalSwitchTransitions++;
+      } else if (pev.kind === 'sensor_triggered') {
+        sensorActivationCount++;
       }
     }
 
-    // Update continuous State Diagram aggregates
+    // Track summary extrema
     for (const pVal of Object.values(pneuState.portPressures)) {
       if (pVal > peakPressureBar) peakPressureBar = pVal;
-      if (pVal < minVacuumBar) minVacuumBar = pVal;
     }
-    for (const [cid, cs] of Object.entries(pneuState.cylinders)) {
-      const b = actuatorBounds[cid];
-      if (b) {
-        if (cs.positionMm < b.min) b.min = cs.positionMm;
-        if (cs.positionMm > b.max) b.max = cs.positionMm;
-        const absV = Math.abs(cs.velocityMmPerS);
-        if (absV > b.peakSpeed) b.peakSpeed = absV;
-      }
+    for (const v of Object.values(pneuState.vacuum)) {
+      if (v.pressureBar < minVacuumBar) minVacuumBar = v.pressureBar;
+    }
+    for (const cs of Object.values(pneuState.cylinders)) {
+      const sp = Math.abs(cs.velocityMmPerS);
+      if (sp > (peakSpeedByCyl.get(cs.id) ?? 0)) peakSpeedByCyl.set(cs.id, sp);
+      const minP = minPosByCyl.get(cs.id);
+      if (minP === undefined || cs.positionMm < minP) minPosByCyl.set(cs.id, cs.positionMm);
+      const maxP = maxPosByCyl.get(cs.id);
+      if (maxP === undefined || cs.positionMm > maxP) maxPosByCyl.set(cs.id, cs.positionMm);
     }
 
-    // Track newly triggered distance-rule sensors
-    for (const s of pneuState.activeSensorLabels) {
-      if (!prevSensors.has(s)) {
-        sensorActivationCount++;
-        events.push({
-          tick,
-          timeMs,
-          kind: 'sensor_triggered',
-          componentId: s,
-          label: s,
-          detail: `Distance-rule sensor "${s}" activated`,
-        });
-      }
-    }
-    prevSensors.clear();
-    for (const s of pneuState.activeSensorLabels) prevSensors.add(s);
-
-    // Optional periodic sample snapshot (enriched FluidSIM State Diagram curves)
-    if (includeSamples && timeMs % sampleIntervalMs === 0) {
-      const cylSnap: SimSample['cylinders'] = {};
+    if (includeSamples && samples.length < MAX_SAMPLES_PER_RUN && (tick % sampleStride === 0 || tick === endTick - 1)) {
+      const cylSamples: SimSample['cylinders'] = createNullProtoRecord();
       for (const [cid, cs] of Object.entries(pneuState.cylinders)) {
-        cylSnap[cid] = {
-          positionMm: cs.positionMm,
-          pct: Math.round((cs.positionMm / cs.strokeMm) * 100),
-          velocityMmPerS: cs.velocityMmPerS,
+        cylSamples[cid] = {
+          positionMm: Number(cs.positionMm.toFixed(2)),
+          pct: Number(((cs.positionMm / Math.max(1, cs.strokeMm)) * 100).toFixed(1)),
+          velocityMmPerS: Number(cs.velocityMmPerS.toFixed(1)),
         };
       }
-      const valveSnap: SimSample['valves'] = {};
+      const valveSamples: SimSample['valves'] = createNullProtoRecord();
       for (const [vid, vs] of Object.entries(pneuState.valves)) {
-        valveSnap[vid] = {
+        valveSamples[vid] = {
           state: vs.state,
           pilotLeftBar: Number(vs.pilotLeftBar.toFixed(2)),
           pilotRightBar: Number(vs.pilotRightBar.toFixed(2)),
         };
       }
-      const timersSnap: Record<string, number> = {};
-      for (const [tid, ms] of Object.entries(elecState.timerElapsedMs)) {
-        if (ms > 0) timersSnap[tid] = ms;
+      const gaugesSample: Record<string, number> = createNullProtoRecord();
+      for (const [gid, gs] of Object.entries(pneuState.gauges)) {
+        gaugesSample[gid] = gs.pressureBar;
       }
-      for (const [tid, ms] of Object.entries(pneuState.timeDelayElapsedMs)) {
-        if (ms > 0) timersSnap[tid] = ms;
+      const psSample: NonNullable<SimSample['pressureSwitches']> = createNullProtoRecord();
+      for (const [pid, ps] of Object.entries(pneuState.pressureSwitches)) {
+        psSample[pid] = { active: ps.triggered, pressureBar: ps.pressureBar };
       }
-      const countersSnap: Record<string, number> = {};
-      for (const [cid, cnt] of Object.entries(elecState.counterCounts)) {
-        if (doc.components.some((c) => c.id === cid && c.type === 'electrical_counter')) {
-          countersSnap[cid] = cnt;
-        }
+      const vacSample: NonNullable<SimSample['vacuum']> = createNullProtoRecord();
+      for (const [vid, vs] of Object.entries(pneuState.vacuum)) {
+        vacSample[vid] = { pressureBar: vs.pressureBar, gripped: vs.gripped };
       }
-      const psSnap: Record<string, { active: boolean; pressureBar: number }> = {};
-      for (const [id, ps] of Object.entries(pneuState.pressureSwitches)) {
-        psSnap[id] = { active: ps.triggered, pressureBar: ps.pressureBar };
+      const timerSamples: Record<string, number> = createNullProtoRecord();
+      for (const tm of timerIds) {
+        timerSamples[tm.id] = elecState.timerElapsedMs[tm.id] ?? 0;
       }
-      const gaugesSnap: Record<string, number> = {};
-      for (const [id, g] of Object.entries(pneuState.gauges)) {
-        gaugesSnap[id] = g.pressureBar;
+      const counterSamples: Record<string, number> = createNullProtoRecord();
+      for (const cnt of counterIds) {
+        counterSamples[cnt.id] = elecState.counterCounts[cnt.id] ?? 0;
       }
-      const vacSnap: Record<string, { pressureBar: number; gripped: boolean }> = {};
-      for (const [id, v] of Object.entries(pneuState.vacuum)) {
-        vacSnap[id] = { pressureBar: v.pressureBar, gripped: v.gripped };
-      }
+
       samples.push({
         tick,
         timeMs,
-        cylinders: cylSnap,
-        valves: valveSnap,
-        relays: { ...elecState.coilOutputsByLabel },
-        solenoids: { ...elecState.solenoidsByLabel },
-        ...(Object.keys(timersSnap).length > 0 ? { timers: timersSnap } : {}),
-        ...(Object.keys(countersSnap).length > 0 ? { counters: countersSnap } : {}),
-        ...(Object.keys(psSnap).length > 0 ? { pressureSwitches: psSnap } : {}),
-        ...(Object.keys(gaugesSnap).length > 0 ? { gauges: gaugesSnap } : {}),
-        ...(Object.keys(vacSnap).length > 0 ? { vacuum: vacSnap } : {}),
-        ...(pneuState.activeSensorLabels.size > 0
-          ? { activeSensors: [...pneuState.activeSensorLabels] }
-          : {}),
+        cylinders: cylSamples,
+        valves: valveSamples,
+        relays: { ...elecState.relayCoilById },
+        solenoids: { ...elecState.solenoidsById },
+        ...(timerIds.length > 0 ? { timers: timerSamples } : {}),
+        ...(counterIds.length > 0 ? { counters: counterSamples } : {}),
+        ...(Object.keys(psSample).length > 0 ? { pressureSwitches: psSample } : {}),
+        ...(Object.keys(gaugesSample).length > 0 ? { gauges: gaugesSample } : {}),
+        ...(Object.keys(vacSample).length > 0 ? { vacuum: vacSample } : {}),
+        activeSensors: Array.from(pneuState.activeSensorLabels),
       });
     }
-
-    if (elecOut.shortCircuitDetected || elecOut.oscillationDetected) {
-      break;
-    }
   }
 
-  // Build final state snapshot
   const finalState: SimFinalState = {
-    cylinders: {},
-    valves: {},
-    relays: {},
-    solenoids: {},
-    lamps: {},
+    cylinders: createNullProtoRecord(),
+    valves: createNullProtoRecord(),
+    relays: createNullProtoRecord(),
+    solenoids: createNullProtoRecord(),
+    lamps: createNullProtoRecord(),
+    vacuum: createNullProtoRecord(),
+    pressureSwitches: createNullProtoRecord(),
+    gauges: createNullProtoRecord(),
+    airMotors: createNullProtoRecord(),
+    timers: createNullProtoRecord(),
+    counters: createNullProtoRecord(),
   };
 
-  for (const [cid, cs] of Object.entries(pneuState.cylinders)) {
-    finalState.cylinders[cid] = {
+  const actuatorsSummary: StateDiagramSummary['actuators'] = createNullProtoRecord();
+
+  for (const [id, cs] of Object.entries(pneuState.cylinders)) {
+    const pct = Number(((cs.positionMm / Math.max(1, cs.strokeMm)) * 100).toFixed(1));
+    finalState.cylinders[id] = {
       label: cs.label,
-      positionMm: cs.positionMm,
+      positionMm: Number(cs.positionMm.toFixed(2)),
       strokeMm: cs.strokeMm,
-      ...(cs.unit === 'deg' ? { unit: 'deg' as const } : {}),
-      pct: Math.round((cs.positionMm / cs.strokeMm) * 100),
+      pct,
       activeMarkers: [...cs.activeMarkers],
+      unit: cs.unit,
+    };
+    actuatorsSummary[id] = {
+      label: cs.label,
+      minPositionMm: Number((minPosByCyl.get(id) ?? cs.positionMm).toFixed(2)),
+      maxPositionMm: Number((maxPosByCyl.get(id) ?? cs.positionMm).toFixed(2)),
+      peakSpeedMmPerS: Number((peakSpeedByCyl.get(id) ?? 0).toFixed(1)),
+      finalPct: pct,
     };
   }
-  for (const [vid, vs] of Object.entries(pneuState.valves)) {
-    finalState.valves[vid] = {
+
+  for (const [id, vs] of Object.entries(pneuState.valves)) {
+    finalState.valves[id] = {
       label: vs.label,
       state: vs.state,
       pilotLeftBar: Number(vs.pilotLeftBar.toFixed(2)),
       pilotRightBar: Number(vs.pilotRightBar.toFixed(2)),
     };
   }
-  if (Object.keys(pneuState.vacuum).length > 0) {
-    finalState.vacuum = {};
-    for (const [id, v] of Object.entries(pneuState.vacuum)) {
-      finalState.vacuum[id] = {
-        label: v.label,
-        pressureBar: v.pressureBar,
-        gripped: v.gripped,
-      };
+
+  for (const comp of doc.components) {
+    if (hasOwn(elecState.relayCoilById, comp.id)) {
+      finalState.relays[comp.id] = { label: comp.label ?? comp.id, energized: Boolean(elecState.relayCoilById[comp.id]) };
+    }
+    if (hasOwn(elecState.solenoidsById, comp.id)) {
+      finalState.solenoids[comp.id] = { label: comp.label ?? comp.id, energized: Boolean(elecState.solenoidsById[comp.id]) };
+    }
+    if (hasOwn(elecState.lampsById, comp.id)) {
+      finalState.lamps[comp.id] = { label: comp.label ?? comp.id, lit: Boolean(elecState.lampsById[comp.id]) };
     }
   }
-  if (Object.keys(pneuState.pressureSwitches).length > 0) {
-    finalState.pressureSwitches = {};
-    for (const [id, ps] of Object.entries(pneuState.pressureSwitches)) {
-      finalState.pressureSwitches[id] = {
-        label: ps.label,
-        active: ps.triggered,
-        diffBar: ps.pressureBar,
-        thresholdBar: ps.thresholdBar,
-      };
-    }
+
+  for (const [id, v] of Object.entries(pneuState.vacuum)) {
+    finalState.vacuum![id] = { label: v.label, pressureBar: v.pressureBar, gripped: v.gripped };
   }
-  if (Object.keys(pneuState.gauges).length > 0) {
-    finalState.gauges = {};
-    for (const [id, g] of Object.entries(pneuState.gauges)) {
-      finalState.gauges[id] = {
-        label: g.label,
-        pressureBar: g.pressureBar,
-      };
-    }
+  for (const [id, ps] of Object.entries(pneuState.pressureSwitches)) {
+    finalState.pressureSwitches![id] = {
+      label: ps.label,
+      active: ps.triggered,
+      diffBar: ps.pressureBar,
+      thresholdBar: ps.thresholdBar,
+    };
   }
-  const timersFinal: NonNullable<SimFinalState['timers']> = {};
-  const countersFinal: NonNullable<SimFinalState['counters']> = {};
-  for (const c of doc.components) {
-    if (
-      c.type === 'relay_coil' ||
-      c.type === 'timer_relay_on_delay' ||
-      c.type === 'timer_relay_off_delay' ||
-      c.type === 'electrical_counter'
-    ) {
-      finalState.relays[c.id] = {
-        label: c.label ?? c.id,
-        energized: elecState.relayCoilById[c.id] ?? false,
-      };
-      if (c.type === 'timer_relay_on_delay' || c.type === 'timer_relay_off_delay') {
-        timersFinal[c.id] = {
-          label: c.label ?? c.id,
-          elapsedMs: elecState.timerElapsedMs[c.id] ?? 0,
-          ...(c.type === 'timer_relay_off_delay'
-            ? { remainingHoldMs: elecState.offDelayRemainingMs[c.id] ?? 0 }
-            : {}),
-        };
-      } else if (c.type === 'electrical_counter') {
-        countersFinal[c.id] = {
-          label: c.label ?? c.id,
-          count: elecState.counterCounts[c.id] ?? 0,
-          preset: typeof c.params.presetCount === 'number' ? c.params.presetCount : 3,
-        };
-      }
-    } else if (c.type === 'time_delay_valve') {
-      timersFinal[c.id] = {
-        label: c.label ?? c.id,
-        elapsedMs: pneuState.timeDelayElapsedMs[c.id] ?? 0,
-      };
-    } else if (c.type === 'valve_solenoid') {
-      finalState.solenoids[c.id] = {
-        label: c.label ?? c.id,
-        energized: elecState.solenoidsById[c.id] ?? false,
-      };
-    } else if (c.type === 'indicator_lamp') {
-      finalState.lamps[c.id] = {
-        label: c.label ?? c.id,
-        lit: elecState.lampsById[c.id] ?? false,
-      };
-    }
+  for (const [id, g] of Object.entries(pneuState.gauges)) {
+    finalState.gauges![id] = { label: g.label, pressureBar: g.pressureBar };
   }
-  if (Object.keys(timersFinal).length > 0) finalState.timers = timersFinal;
-  if (Object.keys(countersFinal).length > 0) finalState.counters = countersFinal;
+  for (const [id, am] of Object.entries(pneuState.airMotors)) {
+    finalState.airMotors![id] = { label: am.label, rpm: am.rpm, direction: am.direction };
+  }
+  for (const tm of timerIds) {
+    finalState.timers![tm.id] = {
+      label: tm.label ?? tm.id,
+      elapsedMs: elecState.timerElapsedMs[tm.id] ?? 0,
+      remainingHoldMs: elecState.offDelayRemainingMs[tm.id] ?? 0,
+    };
+  }
+  for (const cnt of counterIds) {
+    finalState.counters![cnt.id] = {
+      label: cnt.label ?? cnt.id,
+      count: elecState.counterCounts[cnt.id] ?? 0,
+      preset: typeof cnt.params.presetCount === 'number' ? cnt.params.presetCount : 3,
+    };
+  }
+
+  const nextResumeTick = abortedEarly ? lastExecutedTick + 1 : endTick;
+
+  let snapshotOut: SimSnapshot | undefined;
+  if (options.includeSnapshot) {
+    snapshotOut = {
+      nextTick: nextResumeTick,
+      elapsedMs: nextResumeTick * stepMs,
+      heldInputs: Array.from(heldInputs),
+      processedInputIndices: Array.from(processedInputIndices),
+      observedSequence: [...observedSequence],
+      pneumatic: {
+        cylinders: structuredClone(pneuState.cylinders),
+        valves: structuredClone(pneuState.valves),
+        vacuum: structuredClone(pneuState.vacuum),
+        pressureSwitches: structuredClone(pneuState.pressureSwitches),
+        gauges: structuredClone(pneuState.gauges),
+        airMotors: structuredClone(pneuState.airMotors),
+        trappedPressures: structuredClone(pneuState.trappedPressures),
+        portPressures: structuredClone(pneuState.portPressures),
+        timeDelayElapsedMs: structuredClone(pneuState.timeDelayElapsedMs),
+        activeSensorLabels: Array.from(pneuState.activeSensorLabels),
+        sensorDirectionByLabel: structuredClone(pneuState.sensorDirectionByLabel),
+      },
+      electrical: {
+        coilOutputsByLabel: structuredClone(elecState.coilOutputsByLabel),
+        relayCoilById: structuredClone(elecState.relayCoilById),
+        solenoidsByLabel: structuredClone(elecState.solenoidsByLabel),
+        solenoidsById: structuredClone(elecState.solenoidsById),
+        lampsById: structuredClone(elecState.lampsById),
+        timerElapsedMs: structuredClone(elecState.timerElapsedMs),
+        offDelayRemainingMs: structuredClone(elecState.offDelayRemainingMs),
+        timerWasPowered: structuredClone(elecState.timerWasPowered),
+        counterCounts: structuredClone(elecState.counterCounts),
+        counterPrevPulse: structuredClone(elecState.counterPrevPulse),
+        detentLatched: structuredClone(elecState.detentLatched),
+      },
+    };
+  }
 
   const stateDiagramSummary: StateDiagramSummary = {
     timeFactor,
-    peakPressureBar: Number(peakPressureBar.toFixed(2)),
-    minVacuumBar: Number(minVacuumBar.toFixed(2)),
+    peakPressureBar: Number(peakPressureBar.toFixed(3)),
+    minVacuumBar: Number(minVacuumBar.toFixed(3)),
     totalSwitchTransitions,
     sensorActivationCount,
-    actuators: Object.fromEntries(
-      Object.entries(pneuState.cylinders).map(([cid, cs]) => {
-        const b = actuatorBounds[cid] ?? { min: cs.positionMm, max: cs.positionMm, peakSpeed: 0 };
-        return [
-          cid,
-          {
-            label: cs.label,
-            minPositionMm: Number(b.min.toFixed(2)),
-            maxPositionMm: Number(b.max.toFixed(2)),
-            peakSpeedMmPerS: Number(b.peakSpeed.toFixed(2)),
-            finalPct: Math.round((cs.positionMm / cs.strokeMm) * 100),
-          },
-        ];
-      }),
-    ),
+    actuators: actuatorsSummary,
   };
 
-  const nextTick = lastExecutedTick + 1;
-  const elapsedMs = nextTick * stepMs;
-
   return {
-    completed: true,
+    completed: !abortedEarly,
     durationMs,
     stepMs,
-    totalTicks: Math.max(0, lastExecutedTick - startTick + 1),
-    timeFactor,
+    totalTicks: abortedEarly ? lastExecutedTick - startTick + 1 : ticksToRun,
+    ...(options.timeFactor !== undefined ? { timeFactor: options.timeFactor } : {}),
     observedSequence,
-    events,
+    events: allEvents,
     ...(includeSamples ? { samples } : {}),
     stateDiagramSummary,
-    diagnostics,
+    diagnostics: allDiagnostics,
     finalState,
-    ...(includeSnapshot
-      ? {
-          snapshot: serializeSnapshot(
-            nextTick,
-            elapsedMs,
-            heldInputs,
-            processedInputIdx,
-            observedSequence,
-            pneuState,
-            elecState,
-          ),
-        }
-      : {}),
+    ...(snapshotOut ? { snapshot: snapshotOut } : {}),
   };
 }

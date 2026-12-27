@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { CircuitDocument } from '../contracts/circuit';
+import type { CircuitDocument } from '../core/circuit';
 import { simulateCircuit } from '../simulator/simulator';
 import { verifyCircuitSequence } from '../simulator/sequenceVerifier';
 import { validateCircuitStatic } from '../simulator/validator';
-import { generateCircuitFromSpec } from '../authoring/specGenerator';
+import { generateCircuitFromSpec } from '../workflows/specGenerator';
 
 function baseDoubleActingDoc(cylParams: Record<string, number | string | boolean> = {}): CircuitDocument {
   return {
@@ -307,8 +307,8 @@ test('Adversarial regression: gravity/friction stall emits diagnostic, swivel_dr
 });
 
 test('Adversarial regression: malformed snapshot/overrides throw EngineeringError, totalTicks exact, inverted marker window rejected', async () => {
-  const { EngineeringError } = await import('../contracts/errors');
-  const { runWritePreflight } = await import('../authoring/writePreflight');
+  const { EngineeringError } = await import('../core/errors');
+  const { runWritePreflight } = await import('../ir/writePreflight');
   const doc = baseDoubleActingDoc();
 
   assert.throws(

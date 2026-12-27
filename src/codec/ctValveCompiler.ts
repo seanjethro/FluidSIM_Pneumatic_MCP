@@ -1,19 +1,15 @@
 /**
- * Authentic FluidSIM Pneumatics 4.5 Configurable Valve Compiler (WV_2, WV_3, WV_4, WV_5).
+ * Authentic FluidSIM Pneumatics 4.5 Configurable Valve Compiler (WV_2, WV_3, WV_4, WV_5) (Level 5).
  *
- * Eliminates the FluidSIM 4.5 F9 simulation fatal crash (Error Code 692 in Module 97098)
- * by emitting 100% authentic solver state-machine properties verified directly against
- * official FluidSIM 4.5 golden `.ct` circuits:
- *   - Exact `CV_ID` grammar: `<rSpr><rMA><rME><rElPn><lSpr><lMA><lME><lElPn><posResetIdx><rBody><lBody>`
- *   - Mandatory `VALUECLASS`, `POS`, `POS_RESET`, `SWITCHED_POS`, `SWITCHED_POS_R`, `SWITCHED_POS_M`
- *   - Mandatory `OFFSET_*`, `DOMINANT`, `AFL`, `AFR`, `BODY_COUNT`, `CONF_L`, `CONF_R`, `DIR`, `DIR2`, `NN_FLOW`
- *   - Authentic actuation codes (`AL_PE1` + `PILOT_L B T` for internally piloted solenoid — NEVER invalid `AL_PE1_PE2`!)
- *   - Canonical rot=0, flip=0 ISO 1219 valve vector primitives (`SymPrimitive[]`)
+ * Uses 0-based object declaration indices in `verifyCtValveSolverInvariants`
+ * (matching FluidSIM `gate<N> # <parentIdx> <childIdx>` and `CON` indices), and handles
+ * both canonical `'exhaust'` and legacy `'exhausted'` `valve_5_3.centerType`.
  */
 
-import type { ComponentNode, ValveActuationSide } from '../contracts/circuit';
-import type { SymPrimitive } from './ctTransform';
-import { getFluidSim45Prototype } from './prototypes/fluidsim45Prototypes';
+import type { ComponentNode, ValveActuationSide } from '../core/circuit';
+import type { SymPrimitive } from '../core/d4Transform';
+import { getFluidSim45Prototype } from '../registry/fluidsim45Registry';
+import { parseCtBodyAst } from './ctAst';
 
 export type FluidSimValveClass = 'WV_2' | 'WV_3' | 'WV_4' | 'WV_5';
 
@@ -39,9 +35,9 @@ export interface ValveSolverInvariantReport {
 interface EncodedActuationSide {
   spring: boolean;
   pneuSpring: boolean;
-  maCode: string; // ALN / AL_MA1 / AL_MA3 / AL_MA4F / AL_MA5 (or AR...)
-  meCode: string; // ALN / AL_ME2 / AL_ME3 (or AR...)
-  elPnCode: string; // ALN / AL_PE1 / AL_PE2 (or AR...)
+  maCode: string;
+  meCode: string;
+  elPnCode: string;
   internalPilot: boolean;
   cvSpringBit: '0' | '1';
   cvMaTok: string;
@@ -85,7 +81,6 @@ function encodeSide(side: ValveActuationSide | undefined, isLeft: boolean): Enco
         elPnCode = `${prefix}_PE2`;
         break;
       case 'solenoid':
-        // FluidSIM 4.5 strictly uses AL_PE1 / AR_PE1 + optional PILOT_L/R B T (NEVER AL_PE1_PE2!)
         elPnCode = `${prefix}_PE1`;
         if (side.internalPilot) internalPilot = true;
         break;
@@ -94,7 +89,6 @@ function encodeSide(side: ValveActuationSide | undefined, isLeft: boolean): Enco
         break;
     }
 
-    // Composite manual override alongside solenoid / pilot
     if (side.manualOverride && maCode === none) {
       maCode = `${prefix}_MA1`;
     }
@@ -105,7 +99,7 @@ function encodeSide(side: ValveActuationSide | undefined, isLeft: boolean): Enco
 
   const stripPrefix = (code: string): string => {
     if (code === none) return 'N';
-    return code.slice(2); // e.g. "_MA5", "_MA4F", "_ME2", "_PE1", "_PE2"
+    return code.slice(2);
   };
 
   return {
@@ -207,7 +201,7 @@ function getValveBodyCodes(comp: ComponentNode): {
     case 'valve_5_3': {
       const centerType = String(comp.params.centerType ?? 'closed').toLowerCase();
       const midCode =
-        centerType === 'exhaust' || centerType === 'open_exhaust'
+        centerType === 'exhaust' || centerType === 'exhausted' || centerType === 'open_exhaust'
           ? 'C5E'
           : centerType === 'pressurized'
             ? 'C5P'
@@ -256,10 +250,6 @@ function getValveBodyCodes(comp: ComponentNode): {
   }
 }
 
-/**
- * Generates canonical rot=0, FLIPPED=0 ISO 1219 valve vector primitives (mm)
- * matching the valve's way-count, NC/NO state, and left/right composite actuation symbols.
- */
 export function buildValveSymPrimitives(comp: ComponentNode): SymPrimitive[] {
   const proto = getFluidSim45Prototype(comp.type);
   const w = proto?.sizeMm.width ?? 36;
@@ -273,7 +263,6 @@ export function buildValveSymPrimitives(comp: ComponentNode): SymPrimitive[] {
   const by1 = h - 2;
   const primitives: SymPrimitive[] = [];
 
-  // Valve squares
   for (let i = 0; i < numBoxes; i++) {
     primitives.push({
       kind: 'rect',
@@ -287,10 +276,8 @@ export function buildValveSymPrimitives(comp: ComponentNode): SymPrimitive[] {
   const isNO =
     comp.params.normallyOpen === true || String(comp.params.normalState ?? '').toUpperCase() === 'NO';
 
-  // Internal ISO 1219 flow arrows / T-blocks per square
   if (comp.type === 'valve_2_2' || comp.type === 'valve_3_2') {
     const drawPassBox = (x0: number): void => {
-      // Straight upward arrow 1 -> 2
       primitives.push({ kind: 'line', x1: x0 + 2.5, y1: by1, x2: x0 + 2.5, y2: by0 });
       primitives.push({
         kind: 'poly',
@@ -302,17 +289,14 @@ export function buildValveSymPrimitives(comp: ComponentNode): SymPrimitive[] {
         fill: true,
       });
       if (comp.type === 'valve_3_2') {
-        // Blocked port 3 T-bar
         primitives.push({ kind: 'line', x1: x0 + 5.8, y1: by1, x2: x0 + 5.8, y2: by1 - 2.2 });
         primitives.push({ kind: 'line', x1: x0 + 4.8, y1: by1 - 2.2, x2: x0 + 6.8, y2: by1 - 2.2 });
       }
     };
     const drawBlockOrExhaustBox = (x0: number): void => {
-      // Blocked port 1 T-bar
       primitives.push({ kind: 'line', x1: x0 + 2.5, y1: by1, x2: x0 + 2.5, y2: by1 - 2.2 });
       primitives.push({ kind: 'line', x1: x0 + 1.5, y1: by1 - 2.2, x2: x0 + 3.5, y2: by1 - 2.2 });
       if (comp.type === 'valve_3_2') {
-        // Exhaust diagonal arrow 2 -> 3
         primitives.push({ kind: 'line', x1: x0 + 2.5, y1: by0, x2: x0 + 5.8, y2: by1 });
         primitives.push({
           kind: 'poly',
@@ -324,7 +308,6 @@ export function buildValveSymPrimitives(comp: ComponentNode): SymPrimitive[] {
           fill: true,
         });
       } else {
-        // Blocked port 2 T-bar
         primitives.push({ kind: 'line', x1: x0 + 2.5, y1: by0, x2: x0 + 2.5, y2: by0 + 2.2 });
         primitives.push({ kind: 'line', x1: x0 + 1.5, y1: by0 + 2.2, x2: x0 + 3.5, y2: by0 + 2.2 });
       }
@@ -337,9 +320,7 @@ export function buildValveSymPrimitives(comp: ComponentNode): SymPrimitive[] {
       drawBlockOrExhaustBox(bx0 + boxW);
     }
   } else {
-    // 4/2, 5/2, 5/3 arrows
     const drawLeftFlow = (x0: number): void => {
-      // 1 -> 4 (left-up), 2 -> 3 (right-down)
       primitives.push({ kind: 'line', x1: x0 + 4, y1: by1, x2: x0 + 2, y2: by0 });
       primitives.push({ kind: 'line', x1: x0 + 6, y1: by0, x2: x0 + 6.5, y2: by1 });
       if (comp.type !== 'valve_4_2') {
@@ -348,7 +329,6 @@ export function buildValveSymPrimitives(comp: ComponentNode): SymPrimitive[] {
       }
     };
     const drawRightFlow = (x0: number): void => {
-      // 1 -> 2 (right-up), 4 -> 5/3 (left-down)
       primitives.push({ kind: 'line', x1: x0 + 4, y1: by1, x2: x0 + 6, y2: by0 });
       primitives.push({ kind: 'line', x1: x0 + 2, y1: by0, x2: x0 + 1.5, y2: by1 });
       if (comp.type !== 'valve_4_2') {
@@ -358,7 +338,6 @@ export function buildValveSymPrimitives(comp: ComponentNode): SymPrimitive[] {
     };
     drawLeftFlow(bx0);
     if (is53) {
-      // Center closed T-blocks
       const mx0 = bx0 + boxW;
       primitives.push({ kind: 'line', x1: mx0 + 2, y1: by0, x2: mx0 + 2, y2: by0 + 2.2 });
       primitives.push({ kind: 'line', x1: mx0 + 1, y1: by0 + 2.2, x2: mx0 + 3, y2: by0 + 2.2 });
@@ -372,7 +351,6 @@ export function buildValveSymPrimitives(comp: ComponentNode): SymPrimitive[] {
     }
   }
 
-  // Left & Right actuation end graphics
   const drawSideActuation = (side: ValveActuationSide | undefined, isLeft: boolean): void => {
     if (!side || side.type === 'none') return;
     const edgeX = isLeft ? bx0 : bx0 + totalBoxesW;
@@ -388,7 +366,6 @@ export function buildValveSymPrimitives(comp: ComponentNode): SymPrimitive[] {
       drawSpring(edgeX);
     } else if (side.type === 'pneumatic_spring') {
       drawSpring(edgeX);
-      // Pneumatic spring triangle beneath/beside spring
       primitives.push({
         kind: 'poly',
         points: [
@@ -448,10 +425,6 @@ export function buildValveSymPrimitives(comp: ComponentNode): SymPrimitive[] {
   return primitives;
 }
 
-/**
- * Compiles any directional valve ComponentNode into 100% authentic FluidSIM 4.5 WV_* properties
- * that pass both F6 (superficial drawing check) and F9 (FluidSIM solver simulation without Error 692).
- */
 export function compileFluidSim45Valve(comp: ComponentNode): CompiledValveSpec {
   const body = getValveBodyCodes(comp);
   const left = encodeSide(comp.leftActuation, true);
@@ -462,7 +435,6 @@ export function compileFluidSim45Valve(comp: ComponentNode): CompiledValveSpec {
       ? comp.params.nominalFlowLMin
       : 300;
 
-  // Determine initial/reset position
   const initialState = String(comp.params.initialState ?? 'right').toLowerCase();
   const isInitialLeft = initialState === 'left';
   const isCenter = body.bodyCount === 3;
@@ -478,8 +450,6 @@ export function compileFluidSim45Valve(comp: ComponentNode): CompiledValveSpec {
     ? `${body.leftState} ${body.midState} ${body.rightState}`
     : `${body.leftState} ${body.rightState}`;
 
-  // Authentic FluidSIM 4.5 CV_ID formula verified across all 6 golden fixtures:
-  // <rSpr><rMA><rME><rElPn><lSpr><lMA><lME><lElPn><posResetIdx><rBody>[<mBody>]<lBody>
   const cvId = isCenter
     ? `${right.cvSpringBit}${right.cvMaTok}${right.cvMeTok}${right.cvElPnTok}${left.cvSpringBit}${left.cvMaTok}${left.cvMeTok}${left.cvElPnTok}${posResetIdx}${body.rightBodyCv}${body.midBodyCv}${body.leftBodyCv}`
     : `${right.cvSpringBit}${right.cvMaTok}${right.cvMeTok}${right.cvElPnTok}${left.cvSpringBit}${left.cvMaTok}${left.cvMeTok}${left.cvElPnTok}${posResetIdx}${body.rightBodyCv}${body.leftBodyCv}`;
@@ -581,46 +551,18 @@ const REQUIRED_VALVE_SOLVER_PROPS = [
   'S BODY_COUNT I ',
 ] as const;
 
-/**
- * Verifies FluidSIM 4.5 F9 solver safety invariants on a decoded `.ct` body:
- *   1. Every WV_2 / WV_3 / WV_4 / WV_5 valve has all mandatory solver properties (CV_ID, VALUECLASS, POS, etc.)
- *      and NEVER emits invalid AL_PE1_PE2 / AR_PE1_PE2 codes (smoking gun of F9 Error Code 692).
- *   2. Every PTriconnection / ETriconnection emits authentic 3 gates (or 4 only when port 4 is genuinely connected,
- *      NEVER a bogus hidden `S state INT 4` 4th port).
- */
 export function verifyCtValveSolverInvariants(ctBody: string): ValveSolverInvariantReport {
-  const lines = ctBody.split('\n');
-  const objs = new Map<number, { cls: string; col7: number; props: string[] }>();
-  const gatesByParent = new Map<number, number[]>();
+  const ast = parseCtBodyAst(ctBody);
+  const gatesByParentIdx = new Map<number, number[]>();
+  for (const g of ast.gates) {
+    const arr = gatesByParentIdx.get(g.parentId) ?? [];
+    arr.push(g.childId);
+    gatesByParentIdx.set(g.parentId, arr);
+  }
   const connectedPorts = new Set<number>();
-
-  let curId = -1;
-  for (const ln of lines) {
-    const mObj = ln.match(/^([A-Za-z_][A-Za-z0-9_]*)\s+O(\d+)\s+-?\d+\s+-?\d+\s+-?\d+\s+-?\d+\s+-?\d+\s+(-?\d+)\s+-?\d+/);
-    if (mObj) {
-      curId = Number(mObj[2]);
-      objs.set(curId, { cls: mObj[1], col7: Number(mObj[3]), props: [] });
-      continue;
-    }
-    if (curId >= 0 && ln.startsWith(' ')) {
-      objs.get(curId)!.props.push(ln);
-      continue;
-    }
-    curId = -1;
-    const mGate = ln.match(/^gate\d+\s+#\s+(\d+)\s+(\d+)/);
-    if (mGate) {
-      const pid = Number(mGate[1]);
-      const cid = Number(mGate[2]);
-      const arr = gatesByParent.get(pid) ?? [];
-      arr.push(cid);
-      gatesByParent.set(pid, arr);
-      continue;
-    }
-    const mCon = ln.match(/^CON\s+[PE]Line\s+(\d+)\s+(\d+)/);
-    if (mCon) {
-      connectedPorts.add(Number(mCon[1]));
-      connectedPorts.add(Number(mCon[2]));
-    }
+  for (const con of ast.connections) {
+    connectedPorts.add(con.portObjA);
+    connectedPorts.add(con.portObjB);
   }
 
   const EXPECTED_VALVE_GATES: Record<string, number> = {
@@ -635,7 +577,7 @@ export function verifyCtValveSolverInvariants(ctBody: string): ValveSolverInvari
   let checkedValves = 0;
   let checkedJunctions = 0;
 
-  for (const [objId, obj] of objs) {
+  for (const obj of ast.objects) {
     if (obj.cls === 'WV_2' || obj.cls === 'WV_3' || obj.cls === 'WV_4' || obj.cls === 'WV_5') {
       checkedValves++;
       const joined = obj.props.join('\n');
@@ -643,7 +585,7 @@ export function verifyCtValveSolverInvariants(ctBody: string): ValveSolverInvari
         if (!joined.includes(req)) {
           valveErrors.push({
             cls: obj.cls,
-            objId,
+            objId: obj.objId,
             reason: `Missing mandatory FluidSIM 4.5 solver property "${req.trim()}" (causes F9 Error 692).`,
           });
         }
@@ -651,24 +593,24 @@ export function verifyCtValveSolverInvariants(ctBody: string): ValveSolverInvari
       if (joined.includes('AL_PE1_PE2') || joined.includes('AR_PE1_PE2')) {
         valveErrors.push({
           cls: obj.cls,
-          objId,
+          objId: obj.objId,
           reason: 'Invalid actuation token AL_PE1_PE2 / AR_PE1_PE2 (must be AL_PE1/AR_PE1 + PILOT_L/R B T).',
         });
       }
       const expectedFlipOffset = obj.cls === 'WV_5' ? -30720 : -18432;
-      if (obj.col7 !== expectedFlipOffset && obj.col7 !== 0) {
+      if (obj.flip !== expectedFlipOffset && obj.flip !== 0) {
         valveErrors.push({
           cls: obj.cls,
-          objId,
-          reason: `Invalid header col7 flipOffset ${obj.col7} on ${obj.cls} (expected ${expectedFlipOffset}; mirror must use S FLIPPED I <n>).`,
+          objId: obj.objId,
+          reason: `Invalid header col7 flipOffset ${obj.flip} on ${obj.cls} (expected ${expectedFlipOffset}; mirror must use S FLIPPED I <n>).`,
         });
       }
-      const gates = gatesByParent.get(objId) ?? [];
+      const gates = gatesByParentIdx.get(obj.idx) ?? [];
       const expectedGates = EXPECTED_VALVE_GATES[obj.cls];
       if (gates.length > 0 && gates.length !== expectedGates) {
         valveErrors.push({
           cls: obj.cls,
-          objId,
+          objId: obj.objId,
           reason: `Valve ${obj.cls} emitted ${gates.length} gates (expected ${expectedGates}: pneumatic + 2 UEConnection + 2 UMConnection).`,
         });
       }
@@ -676,32 +618,29 @@ export function verifyCtValveSolverInvariants(ctBody: string): ValveSolverInvari
 
     if (obj.cls === 'PTriconnection' || obj.cls === 'ETriconnection') {
       checkedJunctions++;
-      const gates = gatesByParent.get(objId) ?? [];
-      // Real FluidSIM 4.5 PTriconnection / ETriconnection has 3 gates (or 4 only when all 4 are real connections,
-      // or 0 on legacy FluidSIM 3.x fixtures like 06_electrical_latch_legacy.ct).
+      const gates = gatesByParentIdx.get(obj.idx) ?? [];
       const hasBogusHiddenGate = gates.some((gid) => {
-        const child = objs.get(gid);
+        const child = ast.objects[gid];
         return child?.props.some((p) => p.includes('S state INT 4')) ?? false;
       });
       if (hasBogusHiddenGate) {
         junctionErrors.push({
           cls: obj.cls,
-          objId,
+          objId: obj.objId,
           gateCount: gates.length,
           reason: 'Emits bogus hidden 4th gate with "S state INT 4"; FluidSIM 4.5 T-junctions must have 3 gates.',
         });
       } else if (gates.length > 4 || (gates.length > 0 && gates.length < 3)) {
         junctionErrors.push({
           cls: obj.cls,
-          objId,
+          objId: obj.objId,
           gateCount: gates.length,
           reason: `Unexpected gate count ${gates.length} on ${obj.cls} (expected 3, or 4 when all 4 wired).`,
         });
       } else if (gates.length === 4 && !connectedPorts.has(gates[3])) {
-        // Warn/fail if 4th gate is dangling/unconnected
         junctionErrors.push({
           cls: obj.cls,
-          objId,
+          objId: obj.objId,
           gateCount: gates.length,
           reason: `4th gate on ${obj.cls} is unconnected; emit 3 gates (gate1..gate3) instead.`,
         });

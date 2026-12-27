@@ -1,19 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { EngineeringError } from '../contracts/errors';
+import { EngineeringError } from '../core/errors';
+import { isSupportedIrSchemaVersion } from '../ir/irJsonCodec';
 import { isFluidSimCtBuffer } from './ctBinaryCodec';
 
 export type DetectedFormat =
-  | 'fsim-ir-json'
   | 'fluidsim-4.5-ct'
+  | 'fsim-ir-json'
   | 'unknown';
 
 export interface DetectionResult {
   format: DetectedFormat;
-  detectedVersion: string | null;
-  encoding: 'utf8' | 'latin1' | 'binary';
+  detectedVersion: string;
+  confidence: number;
+  reason: string;
   byteLength: number;
   magicHex: string;
+  isGoldenFixture: boolean;
 }
 
 export const REQUIRED_GOLDEN_FIXTURES = [
@@ -60,75 +63,79 @@ export function detectCircuitFormat(buffer: Buffer, filePath = ''): DetectionRes
       code: 'EMPTY_FILE',
       message: `Circuit file "${filePath || '<buffer>'}" is empty (0 bytes).`,
       offendingIds: filePath ? [filePath] : [],
-      suggestedFix: 'Provide a valid FluidSIM 4.5 .ct or .fsim.json file, or create one with circuit_create.',
+      suggestedFix: 'Create a valid circuit using circuit_create before validating or opening.',
     });
   }
 
-  // Reject ZIP/OLE/FluidSIM 5+ archive containers clearly
+  // Reject ZIP/OPC containers explicitly (e.g., newer FluidSIM 5/6 or corrupted exports)
   if (buffer.length >= 4 && buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04) {
     throw new EngineeringError({
       category: 'UnsupportedFormatVersion',
       code: 'UNSUPPORTED_ZIP_CONTAINER',
-      message: `File "${filePath || '<buffer>'}" is a ZIP container (PK header), not a FluidSIM Pneumatics 4.5 circuit file.`,
+      message: `File "${filePath || '<buffer>'}" appears to be a ZIP-based container rather than FluidSIM Pneumatics 4.5 .ct.`,
       offendingIds: filePath ? [filePath] : [],
-      suggestedFix: 'Export the circuit from Festo FluidSIM Pneumatics 4.5 (.ct) or use .fsim.json IR format.',
+      suggestedFix: 'Export or save the circuit as Festo FluidSIM Pneumatics 4.5 (.ct) or convert to canonical .fsim.json.',
     });
   }
 
-  // Empirically verified Festo FluidSIM 4.x/4.5 native .ct container signature
   if (isFluidSimCtBuffer(buffer)) {
+    const isGolden = REQUIRED_GOLDEN_FIXTURES.some((g) => filePath.endsWith(g));
     return {
       format: 'fluidsim-4.5-ct',
       detectedVersion: '4.5',
-      encoding: 'binary',
+      confidence: 1.0,
+      reason: 'Matched Festo FluidSIM 4.x/4.5 XOR-obfuscated container magic & stream marker.',
       byteLength,
       magicHex,
+      isGoldenFixture: isGolden,
     };
   }
 
-  const utf8Head = buffer.subarray(0, Math.min(buffer.length, 512)).toString('utf8').trimStart();
-  if (utf8Head.startsWith('{')) {
+  const trimmed = buffer.toString('utf8').trimStart();
+  if (trimmed.startsWith('{')) {
     try {
-      const parsed = JSON.parse(buffer.toString('utf8')) as {
-        schemaVersion?: string;
-        metadata?: { format?: string; fluidsimVersion?: string };
+      const parsed = JSON.parse(trimmed) as {
+        schemaVersion?: unknown;
+        fluidsimVersion?: unknown;
+        components?: unknown;
       };
-      if (parsed && parsed.schemaVersion === '1.0' && parsed.metadata) {
+      if (parsed && isSupportedIrSchemaVersion(parsed.schemaVersion) && Array.isArray(parsed.components)) {
         return {
           format: 'fsim-ir-json',
-          detectedVersion: parsed.metadata.fluidsimVersion ?? '4.5',
-          encoding: 'utf8',
+          detectedVersion: typeof parsed.fluidsimVersion === 'string' ? parsed.fluidsimVersion : '4.5',
+          confidence: 1.0,
+          reason: `Matched FluidSIM-MCP Canonical IR v${String(parsed.schemaVersion)} JSON document.`,
           byteLength,
           magicHex,
+          isGoldenFixture: false,
         };
       }
-    } catch (err) {
+    } catch {
       throw new EngineeringError({
         category: 'ParseError',
         code: 'MALFORMED_JSON_IR',
-        message: `File "${filePath || '<buffer>'}" starts with "{" but is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+        message: `File "${filePath || '<buffer>'}" starts with "{" but is not valid JSON.`,
         offendingIds: filePath ? [filePath] : [],
-        suggestedFix: 'Fix JSON syntax or recreate the circuit via circuit_create.',
+        suggestedFix: 'Repair JSON syntax or regenerate the file cleanly with circuit_create.',
       });
     }
   }
 
-  // Check if file has XML header (e.g. FluidSIM 5/6 XML or foreign CAD)
-  if (utf8Head.startsWith('<?xml') || utf8Head.startsWith('<')) {
+  if (trimmed.startsWith('<?xml') || trimmed.startsWith('<FluidSIM')) {
     throw new EngineeringError({
       category: 'UnsupportedFormatVersion',
       code: 'UNSUPPORTED_XML_FORMAT',
-      message: `File "${filePath || '<buffer>'}" appears to be XML rather than FluidSIM Pneumatics 4.5 .ct.`,
+      message: `File "${filePath || '<buffer>'}" is an XML-based circuit format unsupported by FluidSIM Pneumatics 4.5.`,
       offendingIds: filePath ? [filePath] : [],
-      suggestedFix: 'Save the circuit in Festo FluidSIM Pneumatics 4.5 (.ct) format.',
+      suggestedFix: 'Use native FluidSIM Pneumatics 4.5 binary .ct or canonical .fsim.json.',
     });
   }
 
   throw new EngineeringError({
     category: 'UnsupportedFormatVersion',
     code: 'UNRECOGNIZED_CIRCUIT_FORMAT',
-    message: `Could not recognize format of "${filePath || '<buffer>'}" (magic=${magicHex}).`,
+    message: `File "${filePath || '<buffer>'}" (magic: ${magicHex}) is not a recognized FluidSIM 4.5 .ct or .fsim.json circuit.`,
     offendingIds: filePath ? [filePath] : [],
-    suggestedFix: 'Provide a valid Festo FluidSIM Pneumatics 4.5 .ct file or a .fsim.json circuit IR file.',
+    suggestedFix: 'Verify file integrity or open an authentic Festo FluidSIM Pneumatics 4.5 .ct circuit.',
   });
 }

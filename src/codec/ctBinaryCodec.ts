@@ -1,7 +1,8 @@
-import { EngineeringError } from '../contracts/errors';
+import { EngineeringError } from '../core/errors';
 
 /**
  * Empirically verified Festo FluidSIM Pneumatics 4.x/4.5 `.ct` binary container codec.
+ * Verified across 473/473 official FluidSIM 4.5 `ct/` and `sym/` files.
  * See `/docs/CT_FORMAT_4_5.md` for full byte-level specification.
  */
 
@@ -11,19 +12,21 @@ export const FLUIDSIM_CT_MAGIC_PREFIX = Buffer.from(
 );
 
 /**
- * All three empirically verified Festo FluidSIM 4.x/4.5 `.ct` container magic prefixes
- * observed across 263 official Didactic circuits (all share `FLUIDSIM_CT_MARKER_LINE`).
+ * All four empirically verified Festo FluidSIM 4.x/4.5 `.ct` container magic prefixes
+ * observed across 473 official Didactic circuits & symbol files (all share `FLUIDSIM_CT_MARKER_LINE`).
  */
 export const FLUIDSIM_CT_MAGIC_PREFIXES: readonly Buffer[] = [
   Buffer.from('3e6c75423f56daaf205628b0c36c08bb', 'hex'),
   Buffer.from('6e33c0a621ce30e820ce6fa953336de9', 'hex'),
   Buffer.from('7f8943f87a219c112021f2680b898bcf', 'hex'),
+  Buffer.from('1b3dbf159fb19e3c20b19377613d51b2', 'hex'),
 ];
 
 export const FLUIDSIM_CT_MARKER_LINE = Buffer.from('50c2e8b3557fcece', 'hex');
 
 export const FLUIDSIM_CT_XOR_KEY = 0x9a;
 export const MAX_DECOMPRESSED_CT_BYTES = 8 * 1024 * 1024;
+const HEADER_SCAN_LIMIT_BYTES = 4096;
 
 export interface CtCompressionProfile {
   extended: boolean;
@@ -41,14 +44,18 @@ export interface DecodedCtContainer {
   previewBlockB64: string;
   /** Optional "BEGIN_FSPREVIEW\n...END_FSPREVIEW\n" block preserved verbatim. */
   fsPreviewBlock?: string;
-  /** Plain-text circuit body (between preview and "\nENDCT\n"). */
+  /** Optional "COPREVIEW <N>\n...ENDCOPREVIEW\n" bitmap preview block preserved verbatim as base64. */
+  coPreviewBlockB64?: string;
+  /** Exact relative order of optional preview blocks ("fs" / "co") after ENDPREVIEW\n. */
+  previewOrder?: Array<'fs' | 'co'>;
+  /** Plain-text circuit body (between preview blocks and "\nENDCT\n"). */
   ctBody: string;
   /** Everything from "ENDCT\n" to the end of the decompressed stream (BEGINDSD..ENDSYM). */
   trailerText: string;
   decompressedByteLength: number;
 }
 
-// Default minimal FluidSIM 4.5 obfuscated header lines (DIN A4 landscape sheet) derived from verified golden 01.ct.
+// Default minimal FluidSIM 4.5 obfuscated header lines (DIN A4 sheet) derived from verified golden 01.ct.
 const DEFAULT_CT_HEADER_LINES_HEX: readonly string[] = [
   '3e6c75423f56daaf205628b0c36c08bbb4654292342034e337e34a2cd94f204ad92b347a2b2cd9',
   '8282',
@@ -61,7 +68,7 @@ const DEFAULT_CT_HEADER_LINES_HEX: readonly string[] = [
   '50c2e8b3557fcece',
 ];
 
-// Default FluidSIM 4.5 DIN A3 landscape header lines (420 x 297 mm) derived from verified golden 02..05.ct & distributing station.ct.
+// Default FluidSIM 4.5 DIN A3 landscape header lines (420 x 297 mm) derived from verified golden 02..05.ct.
 const DEFAULT_CT_A3_HEADER_LINES_HEX: readonly string[] = [
   '3e6c75423f56daaf205628b0c36c08bbb4654292342034e337e34a2cd94f204ad92b347a2b2cd9',
   '8282',
@@ -88,8 +95,6 @@ export function isDefaultA4Header(headerLinesB64?: readonly string[]): boolean {
 // Minimal valid 2142-byte WMF blank preview prefix matching FluidSIM 4.5's fixed preview envelope.
 function buildDefaultPreviewBlock(): Buffer {
   const wmf = Buffer.alloc(2142, 0);
-  // Standard Windows 3.0 memory metafile header (18 bytes):
-  // mtType=1, mtHeaderSize=9, mtVersion=0x0300, mtSize=1071 words (2142 bytes), mtNoObjects=0, mtMaxRecord=3, mtNoParameters=0
   wmf.writeUInt16LE(1, 0);
   wmf.writeUInt16LE(9, 2);
   wmf.writeUInt16LE(0x0300, 4);
@@ -97,7 +102,6 @@ function buildDefaultPreviewBlock(): Buffer {
   wmf.writeUInt16LE(0, 10);
   wmf.writeUInt32LE(3, 12);
   wmf.writeUInt16LE(0, 16);
-  // EOF WMF record: rdSize=3, rdFunction=0x0000
   wmf.writeUInt32LE(3, 18);
   wmf.writeUInt16LE(0, 22);
 
@@ -108,44 +112,73 @@ function buildDefaultPreviewBlock(): Buffer {
   return Buffer.concat([lenAscii, lenU32, wmf, endMarker]);
 }
 
+/**
+ * Forward CRLF header line scanner bounded to HEADER_SCAN_LIMIT_BYTES.
+ * Stops at the FIRST line strictly equal to `FLUIDSIM_CT_MARKER_LINE` and slices
+ * the binary payload verbatim from `markerLineEnd + 2`, preventing mid-payload
+ * splitting or truncation of compressed payloads ending in `0x0D 0x0A`.
+ */
+function splitContainerHeaderAndPayload(
+  buffer: Buffer,
+  filePath = '',
+): { headerLines: Buffer[]; maskedPayload: Buffer } | null {
+  const scanLimit = Math.min(buffer.length, HEADER_SCAN_LIMIT_BYTES);
+  const headerLines: Buffer[] = [];
+  let start = 0;
+
+  while (start < scanLimit) {
+    let crlfIdx = -1;
+    for (let i = start; i < scanLimit - 1; i++) {
+      if (buffer[i] === 0x0d && buffer[i + 1] === 0x0a) {
+        crlfIdx = i;
+        break;
+      }
+    }
+    if (crlfIdx < 0) break;
+    const line = buffer.subarray(start, crlfIdx);
+    headerLines.push(line);
+    if (line.equals(FLUIDSIM_CT_MARKER_LINE)) {
+      const payloadStart = crlfIdx + 2;
+      if (payloadStart >= buffer.length) {
+        throw new EngineeringError({
+          category: 'ParseError',
+          code: 'CT_MISSING_PAYLOAD_MARKER',
+          message: `FluidSIM .ct file "${filePath || '<buffer>'}" has empty payload after marker line.`,
+          offendingIds: filePath ? [filePath] : [],
+          suggestedFix: 'Re-save the circuit from Festo FluidSIM Pneumatics 4.5.',
+        });
+      }
+      return {
+        headerLines,
+        maskedPayload: buffer.subarray(payloadStart),
+      };
+    }
+    start = crlfIdx + 2;
+  }
+  return null;
+}
+
 export function isFluidSimCtBuffer(buffer: Buffer): boolean {
   if (buffer.length < 32) return false;
   const prefix = buffer.subarray(0, 16);
   const magicMatched = FLUIDSIM_CT_MAGIC_PREFIXES.some((m) => prefix.equals(m));
   if (!magicMatched) return false;
-  // Confirm the 8-byte FluidSIM payload boundary marker line appears in the container header
-  const scanWindow = buffer.subarray(16, Math.min(buffer.length, 4096));
+  const scanWindow = buffer.subarray(16, Math.min(buffer.length, HEADER_SCAN_LIMIT_BYTES));
   return scanWindow.indexOf(FLUIDSIM_CT_MARKER_LINE) >= 0;
 }
 
-export function splitCtLines(buffer: Buffer): Buffer[] {
-  const lines: Buffer[] = [];
-  let start = 0;
-  for (let i = 0; i < buffer.length - 1; i++) {
-    if (buffer[i] === 0x0d && buffer[i + 1] === 0x0a) {
-      lines.push(buffer.subarray(start, i));
-      start = i + 2;
-      i++;
-    }
-  }
-  if (start < buffer.length) {
-    lines.push(buffer.subarray(start));
-  }
-  return lines;
-}
-
-export function parseCompressionProfile(unmasked: Buffer, filePath = ''): CtCompressionProfile {
-  if (unmasked.length < 8) {
+export function parseCompressionProfile(unmaskedHead: Buffer, filePath = ''): CtCompressionProfile {
+  if (unmaskedHead.length < 8) {
     throw new EngineeringError({
       category: 'ParseError',
       code: 'CT_PAYLOAD_TOO_SHORT',
-      message: `FluidSIM .ct payload in "${filePath || '<buffer>'}" is truncated (${unmasked.length} bytes).`,
+      message: `FluidSIM .ct payload in "${filePath || '<buffer>'}" is truncated (${unmaskedHead.length} bytes).`,
       offendingIds: filePath ? [filePath] : [],
       suggestedFix: 'Re-export the .ct file from Festo FluidSIM Pneumatics 4.5.',
     });
   }
 
-  const versionFlag = unmasked.readUInt16LE(0);
+  const versionFlag = unmaskedHead.readUInt16LE(0);
   if (versionFlag !== 1) {
     throw new EngineeringError({
       category: 'UnsupportedFormatVersion',
@@ -156,9 +189,10 @@ export function parseCompressionProfile(unmasked: Buffer, filePath = ''): CtComp
     });
   }
 
-  const field1 = unmasked.readUInt16LE(2);
+  const field1 = unmaskedHead.readUInt16LE(2);
+  let profile: CtCompressionProfile;
   if (field1 === 0) {
-    if (unmasked.length < 16) {
+    if (unmaskedHead.length < 16) {
       throw new EngineeringError({
         category: 'ParseError',
         code: 'CT_EXTENDED_HEADER_TRUNCATED',
@@ -167,32 +201,55 @@ export function parseCompressionProfile(unmasked: Buffer, filePath = ''): CtComp
         suggestedFix: 'Re-export the .ct file from Festo FluidSIM Pneumatics 4.5.',
       });
     }
-    const initRpos = unmasked.readUInt16LE(4);
-    const windowSize = unmasked.readUInt16LE(6);
-    const maxLen = unmasked.readUInt16LE(8);
-    const indexBits = unmasked.readUInt16LE(10);
-    return {
+    const initRpos = unmaskedHead.readUInt16LE(4);
+    const windowSize = unmaskedHead.readUInt16LE(6);
+    const maxLen = unmaskedHead.readUInt16LE(8);
+    const indexBits = unmaskedHead.readUInt16LE(10);
+    profile = {
       extended: true,
       windowSize,
       maxLen,
       indexBits,
       initRpos,
-      rawHeaderHex: unmasked.subarray(0, 16).toString('hex'),
+      rawHeaderHex: unmaskedHead.subarray(0, 16).toString('hex'),
+    };
+  } else {
+    const windowSize = field1;
+    const maxLen = unmaskedHead.readUInt16LE(4);
+    const rawInitRpos = unmaskedHead.readUInt16LE(6);
+    const indexBits = Math.round(Math.log2(windowSize));
+    profile = {
+      extended: false,
+      windowSize,
+      maxLen,
+      indexBits,
+      // Empirically verified: compact FluidSIM streams (0100000240000c00) initialize ring after PREVIEW at rpos=14
+      initRpos: rawInitRpos === 12 ? 14 : rawInitRpos,
+      rawHeaderHex: unmaskedHead.subarray(0, 8).toString('hex'),
     };
   }
 
-  const windowSize = field1;
-  const maxLen = unmasked.readUInt16LE(4);
-  const initRpos = unmasked.readUInt16LE(6);
-  const indexBits = Math.round(Math.log2(windowSize));
-  return {
-    extended: false,
-    windowSize,
-    maxLen,
-    indexBits,
-    initRpos,
-    rawHeaderHex: unmasked.subarray(0, 8).toString('hex'),
-  };
+  const shift = profile.indexBits - 8;
+  const W = profile.windowSize;
+  if (
+    shift < 0 ||
+    shift > 6 ||
+    W < 64 ||
+    (W & (W - 1)) !== 0 ||
+    W > 1 << profile.indexBits ||
+    profile.maxLen < 1 ||
+    profile.maxLen >= W
+  ) {
+    throw new EngineeringError({
+      category: 'UnsupportedFormatVersion',
+      code: 'CT_INVALID_COMPRESSION_PARAMS',
+      message: `Invalid FluidSIM .ct compression parameters (W=${W}, indexBits=${profile.indexBits}, maxLen=${profile.maxLen}) in "${filePath || '<buffer>'}".`,
+      offendingIds: filePath ? [filePath] : [],
+      suggestedFix: 'Save the circuit using Festo FluidSIM Pneumatics 4.5.',
+    });
+  }
+
+  return profile;
 }
 
 function assertDecompressedBudget(
@@ -200,7 +257,7 @@ function assertDecompressedBudget(
   addLen: number,
   filePath: string,
 ): void {
-  if (currentLen + addLen > MAX_DECOMPRESSED_CT_BYTES) {
+  if (addLen < 0 || currentLen + addLen > MAX_DECOMPRESSED_CT_BYTES) {
     throw new EngineeringError({
       category: 'ParseError',
       code: 'CT_DECOMPRESSED_SIZE_LIMIT',
@@ -215,38 +272,62 @@ export function decompressCtPayload(maskedPayload: Buffer, filePath = ''): {
   profile: CtCompressionProfile;
   decompressed: Buffer;
 } {
+  // Validate header from the first <= 16 bytes BEFORE allocating full buffer / output
+  const headLen = Math.min(16, maskedPayload.length);
+  const head = Buffer.allocUnsafe(headLen);
+  for (let i = 0; i < headLen; i++) {
+    head[i] = maskedPayload[i] ^ FLUIDSIM_CT_XOR_KEY;
+  }
+  const profile = parseCompressionProfile(head, filePath);
+  const hdrLen = profile.extended ? 16 : 8;
+  if (maskedPayload.length < hdrLen) {
+    throw new EngineeringError({
+      category: 'ParseError',
+      code: 'CT_PAYLOAD_TOO_SHORT',
+      message: `FluidSIM .ct payload in "${filePath || '<buffer>'}" is shorter than its ${hdrLen}-byte header.`,
+      offendingIds: filePath ? [filePath] : [],
+      suggestedFix: 'Re-export the .ct file from Festo FluidSIM Pneumatics 4.5.',
+    });
+  }
+
   const data = Buffer.allocUnsafe(maskedPayload.length);
   for (let i = 0; i < maskedPayload.length; i++) {
     data[i] = maskedPayload[i] ^ FLUIDSIM_CT_XOR_KEY;
   }
 
-  const profile = parseCompressionProfile(data, filePath);
-  const hdrLen = profile.extended ? 16 : 8;
   const W = profile.windowSize;
   const maxLen = profile.maxLen;
   const shift = profile.indexBits - 8;
-  if (shift < 0 || shift > 6 || W < 64 || (W & (W - 1)) !== 0) {
-    throw new EngineeringError({
-      category: 'UnsupportedFormatVersion',
-      code: 'CT_INVALID_COMPRESSION_PARAMS',
-      message: `Invalid FluidSIM .ct compression parameters (W=${W}, indexBits=${profile.indexBits}) in "${filePath || '<buffer>'}".`,
-      offendingIds: filePath ? [filePath] : [],
-      suggestedFix: 'Save the circuit using Festo FluidSIM Pneumatics 4.5.',
-    });
-  }
-
   const ringLimit = W - 1;
   const mask = (1 << shift) - 1;
   const rleMax = 1 << shift;
-  const longMax = 2 << shift;
+  const longMax = profile.extended ? 2 << shift : rleMax;
 
   const ring = Buffer.alloc(W, 0);
   if (profile.extended && profile.initRpos >= 14 && ringLimit > 14) {
     Buffer.from('       PREVIEW', 'latin1').copy(ring, 0);
+  } else if (!profile.extended && ringLimit > 7) {
+    Buffer.from('PREVIEW', 'latin1').copy(ring, 0);
   }
   let rpos = profile.initRpos % ringLimit;
 
-  const out: number[] = [];
+  let capacity = Math.min(MAX_DECOMPRESSED_CT_BYTES, Math.max(4096, data.length * 4));
+  let outBuf = new Uint8Array(capacity);
+  let outLen = 0;
+
+  const ensureCapacity = (need: number): void => {
+    const target = outLen + need;
+    if (target <= capacity) return;
+    let nextCap = capacity;
+    while (nextCap < target) {
+      nextCap = Math.min(MAX_DECOMPRESSED_CT_BYTES, nextCap * 2);
+    }
+    const grown = new Uint8Array(nextCap);
+    grown.set(outBuf.subarray(0, outLen));
+    outBuf = grown;
+    capacity = nextCap;
+  };
+
   const tmp = Buffer.allocUnsafe(256);
   let p = hdrLen;
 
@@ -263,12 +344,13 @@ export function decompressCtPayload(maskedPayload: Buffer, filePath = ''): {
           suggestedFix: 'Verify the .ct file is not corrupted or truncated.',
         });
       }
-      assertDecompressedBudget(out.length, n, filePath);
+      assertDecompressedBudget(outLen, n, filePath);
+      ensureCapacity(n);
       for (let j = 0; j < n; j++) {
         const c = data[p + 1 + j];
-        out.push(c);
-        ring[rpos++] = c;
+        outBuf[outLen++] = c;
         if (rpos >= ringLimit) rpos = 0;
+        ring[rpos++] = c;
       }
       p += 1 + n;
     } else if (b < rleMax) {
@@ -283,11 +365,11 @@ export function decompressCtPayload(maskedPayload: Buffer, filePath = ''): {
       }
       const count = ((b & mask) << 8) | data[p + 1];
       const val = data[p + 2];
-      assertDecompressedBudget(out.length, count, filePath);
-      for (let j = 0; j < count; j++) {
-        out.push(val);
-      }
-      if (count <= maxLen && rpos + count < ringLimit) {
+      assertDecompressedBudget(outLen, count, filePath);
+      ensureCapacity(count);
+      outBuf.fill(val, outLen, outLen + count);
+      outLen += count;
+      if (count <= maxLen && rpos + count <= ringLimit) {
         for (let j = 0; j < count; j++) {
           ring[rpos++] = val;
         }
@@ -314,14 +396,15 @@ export function decompressCtPayload(maskedPayload: Buffer, filePath = ''): {
           suggestedFix: 'Verify the .ct file header and stream are not corrupted.',
         });
       }
-      assertDecompressedBudget(out.length, len, filePath);
+      assertDecompressedBudget(outLen, len, filePath);
+      ensureCapacity(len);
       for (let j = 0; j < len; j++) {
         tmp[j] = ring[(ref + j) % ringLimit];
       }
       if (rpos + len >= ringLimit) rpos = 0;
       for (let j = 0; j < len; j++) {
         const c = tmp[j];
-        out.push(c);
+        outBuf[outLen++] = c;
         ring[rpos++] = c;
       }
       p += 3;
@@ -346,14 +429,15 @@ export function decompressCtPayload(maskedPayload: Buffer, filePath = ''): {
           suggestedFix: 'Verify the .ct file header and stream are not corrupted.',
         });
       }
-      assertDecompressedBudget(out.length, len, filePath);
+      assertDecompressedBudget(outLen, len, filePath);
+      ensureCapacity(len);
       for (let j = 0; j < len; j++) {
         tmp[j] = ring[(ref + j) % ringLimit];
       }
       if (rpos + len >= ringLimit) rpos = 0;
       for (let j = 0; j < len; j++) {
         const c = tmp[j];
-        out.push(c);
+        outBuf[outLen++] = c;
         ring[rpos++] = c;
       }
       p += 2;
@@ -362,12 +446,13 @@ export function decompressCtPayload(maskedPayload: Buffer, filePath = ''): {
 
   return {
     profile,
-    decompressed: Buffer.from(out),
+    decompressed: Buffer.from(outBuf.buffer, outBuf.byteOffset, outLen),
   };
 }
 
 /**
- * Deterministic FluidSIM 4.5 LZ + RLE encoder (Profile A: W=2048, maxLen=16, indexBits=11, initRpos=14).
+ * Deterministic FluidSIM 4.5 LZ + RLE encoder (Profile A: W=2048, maxLen=16, indexBits=11, initRpos=14
+ * or compact Profile B: W=512, maxLen=64, indexBits=9, initRpos=14).
  * Produces valid FluidSIM 4.5 `.ct` compressed payloads guaranteed to roundtrip bit-for-bit identically.
  */
 export function compressCtPayload(
@@ -378,7 +463,7 @@ export function compressCtPayload(
   const W = extended ? 2048 : 512;
   const maxLen = extended ? 16 : 64;
   const indexBits = extended ? 11 : 9;
-  const initRpos = extended ? 14 : 12;
+  const initRpos = 14;
   const shift = indexBits - 8;
   const ringLimit = W - 1;
   const maxShortLen = extended ? 16 : 64;
@@ -391,15 +476,16 @@ export function compressCtPayload(
       : Buffer.from('0100000240000c00', 'hex');
 
   const ring = Buffer.alloc(W, 0);
-  if (extended && initRpos >= 14) {
+  if (extended) {
     Buffer.from('       PREVIEW', 'latin1').copy(ring, 0);
+  } else {
+    Buffer.from('PREVIEW', 'latin1').copy(ring, 0);
   }
   let rpos = initRpos % ringLimit;
   let maxFilled = initRpos;
   let wrapped = false;
   const out: number[] = [...header];
 
-  // Flush pending literal bytes in chunks of up to 127 (0x81..0xff)
   let litBuf: number[] = [];
   const flushLiterals = () => {
     let idx = 0;
@@ -418,7 +504,6 @@ export function compressCtPayload(
   const n = plainBytes.length;
 
   while (i < n) {
-    // 1. Check RLE run (4..2047 identical bytes)
     let rleLen = 1;
     const maxRle = Math.min((1 << indexBits) - 1, n - i);
     while (rleLen < maxRle && plainBytes[i + rleLen] === plainBytes[i]) {
@@ -431,7 +516,7 @@ export function compressCtPayload(
       out.push((rleLen >> 8) & ((1 << shift) - 1));
       out.push(rleLen & 0xff);
       out.push(val);
-      if (rleLen <= maxLen && rpos + rleLen < ringLimit) {
+      if (rleLen <= maxLen && rpos + rleLen <= ringLimit) {
         for (let j = 0; j < rleLen; j++) {
           ring[rpos++] = val;
         }
@@ -441,9 +526,6 @@ export function compressCtPayload(
       continue;
     }
 
-    // 2. Search ring buffer linearly for longest match >= 3.
-    // FluidSIM 4.5's native C++ decompressor reads ring[ref .. ref + len - 1] LINEARLY
-    // without modulo wrap-around, so we strictly enforce ref + mlen <= searchLimit <= ringLimit.
     let bestLen = 0;
     let bestRef = 0;
     const maxAllowedMatch = Math.min(
@@ -475,7 +557,6 @@ export function compressCtPayload(
 
     if (bestLen >= 3) {
       flushLiterals();
-      // Snapshot bytes linearly BEFORE updating ring (exact mirror of FluidSIM C++ decoder)
       const snap = Buffer.allocUnsafe(bestLen);
       for (let j = 0; j < bestLen; j++) {
         snap[j] = ring[bestRef + j];
@@ -503,21 +584,19 @@ export function compressCtPayload(
       continue;
     }
 
-    // 3. Literal byte
     const c = plainBytes[i++];
     litBuf.push(c);
-    ring[rpos++] = c;
-    if (rpos > maxFilled) maxFilled = rpos;
     if (rpos >= ringLimit) {
       rpos = 0;
       wrapped = true;
       maxFilled = ringLimit;
     }
+    ring[rpos++] = c;
+    if (rpos > maxFilled) maxFilled = rpos;
   }
 
   flushLiterals();
 
-  // Apply XOR 0x9A mask
   const masked = Buffer.allocUnsafe(out.length);
   for (let k = 0; k < out.length; k++) {
     masked[k] = out[k] ^ FLUIDSIM_CT_XOR_KEY;
@@ -526,9 +605,10 @@ export function compressCtPayload(
 }
 
 /**
- * Audits a compressed FluidSIM `.ct` payload (XOR-masked bytes) to verify that every emitted
- * LZ back-reference strictly satisfies FluidSIM 4.5's linear C++ ring-buffer bounds:
- * `ref + len <= ringLimit` and (before first wrap) `ref + len <= maxFilled`.
+ * Audits a compressed FluidSIM `.ct` payload (XOR-masked bytes or full `.ct` container)
+ * to verify that every emitted LZ back-reference strictly satisfies FluidSIM 4.5's
+ * linear C++ ring-buffer bounds: `ref + len <= ringLimit` and (before first wrap)
+ * `ref + len <= maxFilled`.
  */
 export function verifyCtPayloadLinearBounds(maskedOrContainerBytes: Buffer, filePath = ''): {
   ok: boolean;
@@ -540,46 +620,37 @@ export function verifyCtPayloadLinearBounds(maskedOrContainerBytes: Buffer, file
 } {
   let maskedBytes = maskedOrContainerBytes;
   if (isFluidSimCtBuffer(maskedOrContainerBytes)) {
-    const lines = splitCtLines(maskedOrContainerBytes);
-    let markerIdx = -1;
-    for (let i = lines.length - 2; i >= 0; i--) {
-      if (lines[i].equals(FLUIDSIM_CT_MARKER_LINE)) {
-        markerIdx = i;
-        break;
-      }
+    const split = splitContainerHeaderAndPayload(maskedOrContainerBytes, filePath);
+    if (split) {
+      maskedBytes = split.maskedPayload;
     }
-    if (markerIdx >= 0 && markerIdx + 1 < lines.length) {
-      const payloadParts = lines.slice(markerIdx + 1);
-      maskedBytes =
-        payloadParts.length === 1
-          ? payloadParts[0]
-          : Buffer.concat(
-              payloadParts.flatMap((part, idx) =>
-                idx === 0 ? [part] : [Buffer.from([0x0d, 0x0a]), part],
-              ),
-            );
-    }
+  }
+
+  const headLen = Math.min(16, maskedBytes.length);
+  const head = Buffer.allocUnsafe(headLen);
+  for (let i = 0; i < headLen; i++) {
+    head[i] = maskedBytes[i] ^ FLUIDSIM_CT_XOR_KEY;
+  }
+  const profile = parseCompressionProfile(head, filePath);
+  const headerLen = profile.extended ? 16 : 8;
+  if (maskedBytes.length < headerLen) {
+    throw new EngineeringError({
+      category: 'ParseError',
+      code: 'CT_PAYLOAD_TOO_SHORT',
+      message: `FluidSIM .ct payload in "${filePath || '<buffer>'}" is shorter than its ${headerLen}-byte header.`,
+      offendingIds: filePath ? [filePath] : [],
+      suggestedFix: 'Re-export the .ct file from Festo FluidSIM Pneumatics 4.5.',
+    });
   }
 
   const unmasked = Buffer.allocUnsafe(maskedBytes.length);
   for (let i = 0; i < maskedBytes.length; i++) {
     unmasked[i] = maskedBytes[i] ^ FLUIDSIM_CT_XOR_KEY;
   }
-  const profile = parseCompressionProfile(unmasked, filePath);
-  const headerLen = profile.rawHeaderHex.length / 2;
   const data = unmasked.subarray(headerLen);
 
   const shift = profile.indexBits - 8;
   const W = profile.windowSize;
-  if (shift < 0 || shift > 6 || W < 64 || (W & (W - 1)) !== 0) {
-    throw new EngineeringError({
-      category: 'UnsupportedFormatVersion',
-      code: 'CT_INVALID_COMPRESSION_PARAMS',
-      message: `Invalid FluidSIM .ct compression parameters (W=${W}, indexBits=${profile.indexBits}) in "${filePath || '<buffer>'}".`,
-      offendingIds: filePath ? [filePath] : [],
-      suggestedFix: 'Save the circuit using Festo FluidSIM Pneumatics 4.5.',
-    });
-  }
   const mask = (1 << shift) - 1;
   const rleMax = 1 << shift;
   const longMax = profile.extended ? 2 << shift : rleMax;
@@ -611,13 +682,13 @@ export function verifyCtPayloadLinearBounds(maskedOrContainerBytes: Buffer, file
       assertDecompressedBudget(totalOutBytes, n, filePath);
       totalOutBytes += n;
       for (let j = 0; j < n; j++) {
-        rpos++;
-        if (rpos > maxFilled) maxFilled = rpos;
         if (rpos >= ringLimit) {
           rpos = 0;
           wrapped = true;
           maxFilled = ringLimit;
         }
+        rpos++;
+        if (rpos > maxFilled) maxFilled = rpos;
       }
       p += 1 + n;
     } else if (b < rleMax) {
@@ -633,7 +704,7 @@ export function verifyCtPayloadLinearBounds(maskedOrContainerBytes: Buffer, file
       const count = ((b & mask) << 8) | data[p + 1];
       assertDecompressedBudget(totalOutBytes, count, filePath);
       totalOutBytes += count;
-      if (count <= profile.maxLen && rpos + count < ringLimit) {
+      if (count <= profile.maxLen && rpos + count <= ringLimit) {
         rpos += count;
         if (rpos > maxFilled) maxFilled = rpos;
       }
@@ -734,26 +805,8 @@ export function decodeCtContainer(buffer: Buffer, filePath = ''): DecodedCtConta
     });
   }
 
-  const lines = splitCtLines(buffer);
-  if (lines.length < 3) {
-    throw new EngineeringError({
-      category: 'ParseError',
-      code: 'CT_MALFORMED_CONTAINER',
-      message: `FluidSIM .ct file "${filePath || '<buffer>'}" has too few container lines (${lines.length}).`,
-      offendingIds: filePath ? [filePath] : [],
-      suggestedFix: 'Verify the .ct file was not truncated.',
-    });
-  }
-
-  // Locate the 8-byte marker line immediately before the compressed payload
-  let markerIdx = -1;
-  for (let i = lines.length - 2; i >= 0; i--) {
-    if (lines[i].equals(FLUIDSIM_CT_MARKER_LINE)) {
-      markerIdx = i;
-      break;
-    }
-  }
-  if (markerIdx < 0 || markerIdx + 1 >= lines.length) {
+  const split = splitContainerHeaderAndPayload(buffer, filePath);
+  if (!split) {
     throw new EngineeringError({
       category: 'ParseError',
       code: 'CT_MISSING_PAYLOAD_MARKER',
@@ -763,45 +816,65 @@ export function decodeCtContainer(buffer: Buffer, filePath = ''): DecodedCtConta
     });
   }
 
-  const headerLines = lines.slice(0, markerIdx + 1);
-  // Payload may contain raw 0x0d 0x0a bytes by coincidence, so rejoin everything after markerIdx + 1 with CRLF!
-  const payloadParts = lines.slice(markerIdx + 1);
-  const maskedPayload =
-    payloadParts.length === 1
-      ? payloadParts[0]
-      : Buffer.concat(
-          payloadParts.flatMap((part, idx) =>
-            idx === 0 ? [part] : [Buffer.from([0x0d, 0x0a]), part],
-          ),
-        );
+  const { headerLines, maskedPayload } = split;
+  if (headerLines.length < 2) {
+    throw new EngineeringError({
+      category: 'ParseError',
+      code: 'CT_MALFORMED_CONTAINER',
+      message: `FluidSIM .ct file "${filePath || '<buffer>'}" has too few container header lines (${headerLines.length}).`,
+      offendingIds: filePath ? [filePath] : [],
+      suggestedFix: 'Verify the .ct file was not truncated.',
+    });
+  }
 
   const { profile, decompressed } = decompressCtPayload(maskedPayload, filePath);
   const fullText = decompressed.toString('latin1');
 
   const endPreviewMarker = 'ENDPREVIEW\n';
   const endPreviewIdx = fullText.indexOf(endPreviewMarker);
-  let previewBlock: Buffer;
-  let afterPreview: string;
-  if (endPreviewIdx >= 0) {
-    const splitPos = endPreviewIdx + endPreviewMarker.length;
-    previewBlock = decompressed.subarray(0, splitPos);
-    afterPreview = fullText.slice(splitPos);
-  } else {
-    previewBlock = Buffer.alloc(0);
-    afterPreview = fullText;
-  }
+  let cursor = endPreviewIdx >= 0 ? endPreviewIdx + endPreviewMarker.length : 0;
+  const previewBlock = decompressed.subarray(0, cursor);
 
   let fsPreviewBlock: string | undefined;
-  if (afterPreview.startsWith('BEGIN_FSPREVIEW\n')) {
-    const endFsMarker = 'END_FSPREVIEW\n';
-    const endFsIdx = afterPreview.indexOf(endFsMarker);
-    if (endFsIdx >= 0) {
-      const splitPos = endFsIdx + endFsMarker.length;
-      fsPreviewBlock = afterPreview.slice(0, splitPos);
-      afterPreview = afterPreview.slice(splitPos);
+  let coPreviewBlockB64: string | undefined;
+  const previewOrder: Array<'fs' | 'co'> = [];
+
+  while (cursor < decompressed.length) {
+    const rest = fullText.slice(cursor, Math.min(fullText.length, cursor + 64));
+    if (rest.startsWith('BEGIN_FSPREVIEW\n')) {
+      const endFsMarker = 'END_FSPREVIEW\n';
+      const endFsIdx = fullText.indexOf(endFsMarker, cursor);
+      if (endFsIdx < 0) break;
+      const endPos = endFsIdx + endFsMarker.length;
+      fsPreviewBlock = fullText.slice(cursor, endPos);
+      previewOrder.push('fs');
+      cursor = endPos;
+      continue;
     }
+    if (rest.startsWith('COPREVIEW ')) {
+      const lineEnd = fullText.indexOf('\n', cursor);
+      if (lineEnd < 0) break;
+      const count = Number.parseInt(fullText.slice(cursor + 'COPREVIEW '.length, lineEnd).trim(), 10);
+      const searchStart =
+        Number.isFinite(count) && count >= 0
+          ? Math.min(fullText.length, lineEnd + 1 + count)
+          : lineEnd + 1;
+      const endCoMarker = 'ENDCOPREVIEW\n';
+      let endCoIdx = fullText.indexOf(endCoMarker, searchStart);
+      if (endCoIdx < 0) {
+        endCoIdx = fullText.indexOf(endCoMarker, lineEnd + 1);
+      }
+      if (endCoIdx < 0) break;
+      const endPos = endCoIdx + endCoMarker.length;
+      coPreviewBlockB64 = decompressed.subarray(cursor, endPos).toString('base64');
+      previewOrder.push('co');
+      cursor = endPos;
+      continue;
+    }
+    break;
   }
 
+  const afterPreview = fullText.slice(cursor);
   const endCtMarker = '\nENDCT\n';
   const endCtIdx = afterPreview.indexOf(endCtMarker);
   let ctBody: string;
@@ -827,6 +900,8 @@ export function decodeCtContainer(buffer: Buffer, filePath = ''): DecodedCtConta
     profile,
     previewBlockB64: previewBlock.toString('base64'),
     ...(fsPreviewBlock !== undefined ? { fsPreviewBlock } : {}),
+    ...(coPreviewBlockB64 !== undefined ? { coPreviewBlockB64 } : {}),
+    ...(previewOrder.length > 0 ? { previewOrder } : {}),
     ctBody,
     trailerText,
     decompressedByteLength: decompressed.length,
@@ -838,12 +913,17 @@ export function encodeCtContainer(container: {
   profile?: Partial<CtCompressionProfile>;
   previewBlockB64?: string;
   fsPreviewBlock?: string;
+  coPreviewBlockB64?: string;
+  previewOrder?: Array<'fs' | 'co'>;
   ctBody: string;
   trailerText?: string;
   sheetWidthMm?: number;
   sheetHeightMm?: number;
 }): Buffer {
-  const isA3 = (container.sheetWidthMm ?? 297) > 300 || (container.sheetHeightMm ?? 210) > 220;
+  const sheetW = container.sheetWidthMm ?? 297;
+  const sheetH = container.sheetHeightMm ?? 210;
+  // DIN A4 Portrait (210x297) must NOT trigger A3 Landscape!
+  const isA3 = sheetW > 300 || (sheetW > 220 && sheetH > 220);
   const defaultHexLines = isA3 ? DEFAULT_CT_A3_HEADER_LINES_HEX : DEFAULT_CT_HEADER_LINES_HEX;
   const headerLines =
     container.headerLinesB64 && container.headerLinesB64.length > 0
@@ -855,11 +935,30 @@ export function encodeCtContainer(container: {
       ? Buffer.from(container.previewBlockB64, 'base64')
       : buildDefaultPreviewBlock();
 
-  const fsPreview = container.fsPreviewBlock ?? '';
+  const previewParts: Buffer[] = [previewBlock];
+  const order = container.previewOrder ?? ['fs', 'co'];
+  let emittedFs = false;
+  let emittedCo = false;
+  for (const kind of order) {
+    if (kind === 'fs' && !emittedFs && container.fsPreviewBlock) {
+      previewParts.push(Buffer.from(container.fsPreviewBlock, 'latin1'));
+      emittedFs = true;
+    } else if (kind === 'co' && !emittedCo && container.coPreviewBlockB64) {
+      previewParts.push(Buffer.from(container.coPreviewBlockB64, 'base64'));
+      emittedCo = true;
+    }
+  }
+  if (!emittedFs && container.fsPreviewBlock) {
+    previewParts.push(Buffer.from(container.fsPreviewBlock, 'latin1'));
+  }
+  if (!emittedCo && container.coPreviewBlockB64) {
+    previewParts.push(Buffer.from(container.coPreviewBlockB64, 'base64'));
+  }
+
   const trailer = container.trailerText ?? 'ENDCT\nBEGINDSD\nENDDSD\nBEGINSYM\nENDSYM\n';
   const bodyPart = container.ctBody.length > 0 ? `${container.ctBody}\n` : '';
-  const textTail = Buffer.from(`${fsPreview}${bodyPart}${trailer}`, 'latin1');
-  const fullPlain = Buffer.concat([previewBlock, textTail]);
+  const textTail = Buffer.from(`${bodyPart}${trailer}`, 'latin1');
+  const fullPlain = Buffer.concat([...previewParts, textTail]);
 
   const maskedPayload = compressCtPayload(fullPlain, container.profile);
   const crlf = Buffer.from([0x0d, 0x0a]);

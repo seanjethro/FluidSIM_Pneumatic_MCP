@@ -4,18 +4,18 @@
  *
  * Usage:
  *   npx tsx scripts/extract-fluidsim-prototypes.ts --verify
- *   npx tsx scripts/extract-fluidsim-prototypes.ts --sym-dir "/path/to/Didactic/fl_sim_p4.en/sym"
- *
- * Scans `.ct` prototype files, decodes their canonical rot=0, flip=0 headers, gates,
- * port offsets, and BEGINSYM vector primitives, and cross-checks them against
- * `src/codec/prototypes/fluidsim45Prototypes.ts`.
+ *   npx tsx scripts/extract-fluidsim-prototypes.ts --verify --sym-dir "C:\Program Files (x86)\Didactic\fl_sim_p4.en\sym"
+ *   npx tsx scripts/extract-fluidsim-prototypes.ts --sym-dir "C:\Program Files (x86)\Didactic\fl_sim_p4.en\sym"
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { decodeCtContainer, isFluidSimCtBuffer } from '../src/codec/ctBinaryCodec';
-import { FS_UNIT_PER_MM } from '../src/codec/ctTransform';
-import { FLUIDSIM45_PROTOTYPES } from '../src/codec/prototypes/fluidsim45Prototypes';
+import { FS_UNIT_PER_MM } from '../src/core/d4Transform';
+import {
+  checkCatalogIntegrity,
+  FLUIDSIM45_PROTOTYPES,
+} from '../src/registry/fluidsim45Registry';
 
 export interface ExtractedSymSummary {
   file: string;
@@ -26,47 +26,84 @@ export interface ExtractedSymSummary {
   flip: number;
   gateCount: number;
   hasDxfPrimList: boolean;
+  hasDxfPrimList2: boolean;
 }
+
+const PORT_CLASSES = new Set([
+  'PConnection',
+  'EConnection',
+  'UEConnection',
+  'UMConnection',
+  'text',
+  'CAD_RECT',
+  'R_SCHALT',
+]);
 
 export function extractPrototypeFromCtBuffer(buf: Buffer, filePath: string): ExtractedSymSummary | null {
   if (!isFluidSimCtBuffer(buf)) return null;
   const decoded = decodeCtContainer(buf, filePath);
   const lines = decoded.ctBody.split('\n');
-  const portClasses = new Set(['PConnection', 'EConnection', 'UEConnection', 'UMConnection', 'text', 'CAD_RECT', 'R_SCHALT']);
-  const gatesByParent = new Map<number, number>();
+
+  interface ObjInfo {
+    idx: number;
+    cls: string;
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    rot: number;
+    flip: number;
+    hasDxf1: boolean;
+    hasDxf2: boolean;
+  }
+
+  const objects: ObjInfo[] = [];
+  const gatesByParentIdx = new Map<number, number>();
+  let cur: ObjInfo | null = null;
+
   for (const ln of lines) {
+    const m = ln.match(/^([A-Za-z_][A-Za-z0-9_]*)\s+O(\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)/);
+    if (m) {
+      cur = {
+        idx: objects.length,
+        cls: m[1],
+        x1: Number(m[3]),
+        y1: Number(m[4]),
+        x2: Number(m[5]),
+        y2: Number(m[6]),
+        rot: Number(m[7]),
+        flip: Number(m[8]),
+        hasDxf1: false,
+        hasDxf2: false,
+      };
+      objects.push(cur);
+      continue;
+    }
     const g = ln.match(/^gate\d+\s+#\s+(\d+)\s+(\d+)/);
     if (g) {
+      cur = null;
       const pid = Number(g[1]);
-      gatesByParent.set(pid, (gatesByParent.get(pid) ?? 0) + 1);
+      gatesByParentIdx.set(pid, (gatesByParentIdx.get(pid) ?? 0) + 1);
+      continue;
+    }
+    if (cur && ln.startsWith(' ')) {
+      if (ln.includes('dxf_prim_list ')) cur.hasDxf1 = true;
+      if (ln.includes('dxf_prim_list2 ')) cur.hasDxf2 = true;
     }
   }
 
-  for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(/^([A-Za-z_][A-Za-z0-9_]*)\s+O(\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)/);
-    if (!m) continue;
-    const cls = m[1];
-    if (portClasses.has(cls)) continue;
-    const objId = Number(m[2]);
-    const x1 = Number(m[3]);
-    const y1 = Number(m[4]);
-    const x2 = Number(m[5]);
-    const y2 = Number(m[6]);
-    const rot = Number(m[7]);
-    const flip = Number(m[8]);
-    let hasDxf = false;
-    for (let j = i + 1; j < lines.length && lines[j].startsWith(' '); j++) {
-      if (lines[j].includes('dxf_prim_list')) hasDxf = true;
-    }
+  for (const obj of objects) {
+    if (PORT_CLASSES.has(obj.cls)) continue;
     return {
       file: filePath,
-      cls,
-      widthMm: Math.round(((x2 - x1) / FS_UNIT_PER_MM) * 100) / 100,
-      heightMm: Math.round(((y2 - y1) / FS_UNIT_PER_MM) * 100) / 100,
-      rot,
-      flip,
-      gateCount: gatesByParent.get(objId) ?? 0,
-      hasDxfPrimList: hasDxf,
+      cls: obj.cls,
+      widthMm: Math.round(((obj.x2 - obj.x1) / FS_UNIT_PER_MM) * 100) / 100,
+      heightMm: Math.round(((obj.y2 - obj.y1) / FS_UNIT_PER_MM) * 100) / 100,
+      rot: obj.rot,
+      flip: obj.flip,
+      gateCount: gatesByParentIdx.get(obj.idx) ?? 0,
+      hasDxfPrimList: obj.hasDxf1,
+      hasDxfPrimList2: obj.hasDxf2,
     };
   }
   return null;
@@ -86,8 +123,10 @@ function walkCtFiles(dir: string): string[] {
 function main(): void {
   const args = process.argv.slice(2);
   const symDirIdx = args.indexOf('--sym-dir');
-  if (symDirIdx >= 0 && args[symDirIdx + 1]) {
-    const symDir = path.resolve(args[symDirIdx + 1]);
+  const symDir = symDirIdx >= 0 && args[symDirIdx + 1] ? path.resolve(args[symDirIdx + 1]) : null;
+  const verifyMode = args.includes('--verify');
+
+  if (symDir && !verifyMode) {
     const files = walkCtFiles(symDir);
     const summaries: ExtractedSymSummary[] = [];
     for (const f of files) {
@@ -98,15 +137,58 @@ function main(): void {
     return;
   }
 
-  // Default: verify committed registry integrity
+  const integrity = checkCatalogIntegrity();
+  const issues: string[] = [...integrity.issues];
   const entries = Object.values(FLUIDSIM45_PROTOTYPES);
+
+  if (symDir) {
+    if (!fs.existsSync(symDir)) {
+      issues.push(`sym-dir does not exist: ${symDir}`);
+    } else {
+      for (const e of entries) {
+        if (e.symSource.startsWith('builtin:') || e.symSource.startsWith('inline:')) continue;
+        const relUnderSym = e.symSource.startsWith('sym/') ? e.symSource.slice(4) : e.symSource;
+        const fullSymPath = path.join(symDir, relUnderSym);
+        if (!fs.existsSync(fullSymPath)) {
+          issues.push(`${e.catalogType}: missing symSource file "${e.symSource}"`);
+          continue;
+        }
+        const extracted = extractPrototypeFromCtBuffer(fs.readFileSync(fullSymPath), e.symSource);
+        if (!extracted) {
+          issues.push(`${e.catalogType}: could not extract symbol from "${e.symSource}"`);
+          continue;
+        }
+        if (extracted.cls !== e.fluidsimClass) {
+          issues.push(`${e.catalogType}: class mismatch ${e.fluidsimClass} !== ${extracted.cls} in ${e.symSource}`);
+        }
+        const expectedGateCount = e.nativeSymGateCount ?? e.gates.length;
+        if (extracted.gateCount !== expectedGateCount) {
+          issues.push(`${e.catalogType}: gateCount mismatch ${expectedGateCount} !== ${extracted.gateCount} in ${e.symSource}`);
+        }
+        if (e.usesDxfSym !== extracted.hasDxfPrimList) {
+          issues.push(`${e.catalogType}: usesDxfSym=${e.usesDxfSym} !== ${extracted.hasDxfPrimList} in ${e.symSource}`);
+        }
+        if (Boolean(e.usesDxfSym2) !== extracted.hasDxfPrimList2) {
+          issues.push(`${e.catalogType}: usesDxfSym2=${Boolean(e.usesDxfSym2)} !== ${extracted.hasDxfPrimList2} in ${e.symSource}`);
+        }
+        if (Math.abs(e.sizeMm.width - extracted.widthMm) > 0.15 || Math.abs(e.sizeMm.height - extracted.heightMm) > 0.15) {
+          issues.push(
+            `${e.catalogType}: sizeMm ${e.sizeMm.width}x${e.sizeMm.height} !== ${extracted.widthMm}x${extracted.heightMm} in ${e.symSource}`,
+          );
+        }
+      }
+    }
+  }
+
   const verifiedCount = entries.filter((e) => e.verified).length;
+  const ok = issues.length === 0 && verifiedCount === entries.length;
   process.stdout.write(
     JSON.stringify(
       {
-        status: 'ok',
+        status: ok ? 'ok' : 'fail',
         totalPrototypes: entries.length,
         verifiedPrototypes: verifiedCount,
+        issues,
         classes: entries.map((e) => ({
           catalogType: e.catalogType,
           fluidsimClass: e.fluidsimClass,
@@ -119,6 +201,9 @@ function main(): void {
       2,
     ) + '\n',
   );
+  if (!ok) {
+    process.exitCode = 1;
+  }
 }
 
 const isCli =

@@ -1,18 +1,19 @@
-# AGENTS.md — Operating & Contributing Guide for `fluidsim-pneumatics-mcp`
+# AGENTS.md — Operating & Contributing Guide for `fluidsim-pneumatics-mcp` (`v3.0.0`)
 
 ## Core Architecture Rules
-1. **100% Headless & Cross-Platform:** Never add GUI launchers, Windows COM/DDE/OPC bridges, SVG renderers, or OS-specific native binaries. Everything must run in pure Node.js 20+ / TypeScript over `stdio`.
-2. **Stdio Protocol Purity:** Never call `console.log` inside MCP server paths. All diagnostics and startup banners MUST write exclusively to `process.stderr`.
-3. **Empirical `.ct` Fidelity (No Hallucinated Syntax):**
-   - Native FluidSIM Pneumatics 4.5 `.ct` binary decompression/compression and plain-text AST parsing/serialization (`src/codec/ctBinaryCodec.ts`, `src/codec/ctTextCodec.ts`) are empirically verified against the 6 real golden `.ct` fixtures in `fixtures/golden/` (see `docs/CT_FORMAT_4_5.md`).
-   - Only mark catalog entries `fluidsim45IdVerified: true` after observing them in real FluidSIM `.ct` files (23/34 verified; remaining 11 stay `fluidsim45IdVerified: false` and roundtrip losslessly via `_MCP_TYPE`/`_MCP_PARAMS`).
-   - All untouched `.ct` container sections (headers, WMF preview, `BEGIN_FSPREVIEW`, `BEGINDSD`, `BEGINSYM`, decorative objects) MUST survive parse -> serialize -> re-parse untouched.
-4. **Zero Coordinate Burden:** Never require callers/agents to calculate 2D pixel/mm coordinates. All schematic geometry and orthogonal wire routing live in `src/authoring/layoutRouter.ts`.
-5. **Transactional Write Safety:** Every mutating tool MUST pass:
+1. **100% Headless & Cross-Platform:** Zero GUI launchers, Windows COM/DDE/OPC bridges, or OS-specific native binaries. Everything — including the pure-TypeScript ISO 1219 SVG schematic preview renderer (`src/workflows/svgRenderer.ts`) — runs in pure Node.js 20+ / TypeScript over `stdio` or hardened Streamable HTTP.
+2. **Stdio Protocol Purity:** Never call `console.log`/`info`/`debug`/`warn` (or any stdout `console.*` method) inside `src/` or `bin/`. All diagnostics and startup banners MUST write exclusively to `process.stderr`.
+3. **Strictly Acyclic 9-Level DAG (Tarjan SCC Enforced):** Dependencies in `src/` follow the monotonic hierarchy `core` -> `registry` -> `ir` -> `routing` -> `layout` -> (`safety` | `codec` | `simulator`) -> `workflows` -> `mcp`, with zero cross-imports among `safety`/`codec`/`simulator`, zero exempted edges, and zero runtime file cycles (enforced by `scripts/check-architecture.ts`).
+4. **Empirical `.ct` Fidelity (No Hallucinated Syntax):**
+   - Native FluidSIM Pneumatics 4.5 `.ct` binary decompression/compression (`src/codec/ctBinaryCodec.ts`, supporting all 4 official magic prefixes, RLE ring wrap, `BEGIN_FSPREVIEW`, and `COPREVIEW`) and AST import/emission (`ctAst.ts`, `ctImport.ts`, `ctEmit.ts`) are verified against all 6 golden `.ct` fixtures in `fixtures/golden/` and tested against 473 official FluidSIM 4.5 `.ct` and `sym/*.ct` files (see `docs/CT_FORMAT_4_5.md`).
+   - All **54/54** FluidSIM 4.5 catalog component definitions (`src/registry/fluidsim45Registry.ts`) are empirically verified (`--sym-dir`) with accurate dimensions, gate coordinates, and DXF symbol data.
+   - Untouched `.ct` container sections (headers, WMF preview, `BEGIN_FSPREVIEW`, `COPREVIEW`, `BEGINDSD`, `BEGINSYM`, decorative objects) MUST survive parse -> serialize -> re-parse untouched.
+5. **Zero Coordinate Burden:** Never require callers/agents to calculate 2D pixel/mm coordinates. Topology layout (`src/layout/layoutRouter.ts`) and bitmap A* orthogonal routing (`src/routing/wireRouter.ts`) handle placement and routing automatically.
+6. **Transactional Write Safety & Safe Defaults:** Every mutating tool defaults to `overwrite: false` and passes:
    - `enforceToolPolicy` (`authoring` mode required)
-   - `WorkspaceGuard` path jail & atomic temp-file rename
-   - `runWritePreflight`
-   - `verifyWrittenCircuitPostcondition` (re-parse + static validation)
+   - `WorkspaceGuard` ancestor realpath/symlink/ADS/reserved-name jail & atomic write (`src/safety/workspaceGuard.ts`)
+   - `runWritePreflight` (`src/ir/writePreflight.ts`)
+   - `saveCircuitWithPostcondition` (`src/workflows/transactions.ts` — full rollback if lossless roundtrip, F6 visual/geometry, or F9 solver checks fail).
 
 ## Verification Commands
 ```bash
@@ -26,4 +27,4 @@ npm test
 npm run mcp -- doctor --json
 npm run inspect-ct -- --check-golden
 ```
-See `docs/VERIFICATION_AND_SIMULATION.md` for Trust Pyramid gates and FluidSIM 4.5 simulation parameter guidance.
+See `docs/VERIFICATION_AND_SIMULATION.md` and `SECURITY.md` for Trust Pyramid gates, FluidSIM 4.5 simulation guidance, and security guarantees.

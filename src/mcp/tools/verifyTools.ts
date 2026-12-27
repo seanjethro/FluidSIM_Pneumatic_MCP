@@ -3,15 +3,15 @@ import type {
   SimInitialStateOverrides,
   SimInputEvent,
   SimSnapshot,
-} from '../../contracts/simulation';
+} from '../../core/simulation';
 import type { McpToolContext } from './context';
 import { loadCircuitFromWorkspace } from './context';
 import { validateCircuitStatic } from '../../simulator/validator';
-import { collectCtVisualFindings } from '../../authoring/postconditionVerifier';
+import { collectCtVisualFindings } from '../../workflows/postconditionVerifier';
 import { simulateCircuit } from '../../simulator/simulator';
 import { verifyCircuitSequence } from '../../simulator/sequenceVerifier';
-import { paginateWithBudget } from '../../contracts/pagination';
-import { EngineeringError } from '../../contracts/errors';
+import { paginateWithBudget } from '../../core/pagination';
+import { EngineeringError } from '../../core/errors';
 
 function parseJsonObject<T>(raw: string | undefined, code: string, label: string): T | undefined {
   if (!raw) return undefined;

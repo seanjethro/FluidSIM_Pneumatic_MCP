@@ -12,19 +12,19 @@ import {
   type PortTerminatorType,
   type SheetDomain,
   type SheetSizePreset,
-} from '../../contracts/circuit';
-import { EngineeringError } from '../../contracts/errors';
+} from '../../core/circuit';
+import { EngineeringError } from '../../core/errors';
 import type { McpToolContext } from './context';
 import { loadCircuitFromWorkspace, saveCircuitWithPostcondition } from './context';
-import { applyCircuitPatch } from '../../authoring/patchEngine';
-import { autoLayoutCircuit } from '../../authoring/layoutRouter';
+import { applyCircuitPatch } from '../../workflows/patchWorkflow';
+import { autoLayoutCircuit } from '../../layout/layoutRouter';
 import {
   generateCircuitFromSpec,
   type CircuitSpecRequest,
-} from '../../authoring/specGenerator';
+} from '../../workflows/specGenerator';
 import { verifyCircuitSequence } from '../../simulator/sequenceVerifier';
 import { validateCircuitStatic } from '../../simulator/validator';
-import { renderCircuitToSvg } from '../../codec/ctSvgRenderer';
+import { renderCircuitToSvg } from '../../workflows/svgRenderer';
 
 interface ParamEntryInput {
   key: string;
@@ -475,7 +475,7 @@ function buildTemplateDocument(
 
   if (template === 'blank') {
     return {
-      schemaVersion: '1.0',
+      schemaVersion: '3.0',
       metadata: baseMeta,
       components: [],
       connections: [],
@@ -486,7 +486,7 @@ function buildTemplateDocument(
     // Terminating MANIFOLD_1.3 with a blind_plug keeps MANIFOLD_1.2 free for patching
     // while keeping PTriconnection strictly 3-gate F9-compliant and 0 errors/warnings.
     return autoLayoutCircuit({
-      schemaVersion: '1.0',
+      schemaVersion: '3.0',
       metadata: baseMeta,
       components: [
         { id: 'SRC_1', type: 'air_source', label: 'P1', params: { pressureBar: 6.0, maxFlowLMin: 1000 } },
@@ -503,7 +503,7 @@ function buildTemplateDocument(
   }
 
   return autoLayoutCircuit({
-    schemaVersion: '1.0',
+    schemaVersion: '3.0',
     metadata: baseMeta,
     components: [
       { id: 'SRC_1', type: 'air_source', label: 'P1', params: { pressureBar: 6.0, maxFlowLMin: 1000 } },
@@ -544,6 +544,7 @@ export function handleProjectCreate(
   const manifestRel = projectRel === '.' ? 'fluidsim-project.json' : path.posix.join(projectRel, 'fluidsim-project.json');
   const readmeRel = projectRel === '.' ? 'README.md' : path.posix.join(projectRel, 'README.md');
   const manifestAbs = ctx.guard.resolveProjectDir(manifestRel);
+  const readmeAbs = ctx.guard.resolveProjectDir(readmeRel);
 
   if (fs.existsSync(manifestAbs) && !args.overwrite) {
     throw new EngineeringError({
@@ -554,13 +555,42 @@ export function handleProjectCreate(
       suggestedFix: 'Pass overwrite=true or choose a new projectDir.',
     });
   }
+  if (fs.existsSync(readmeAbs) && !args.overwrite) {
+    throw new EngineeringError({
+      category: 'AccessDenied',
+      code: 'FILE_ALREADY_EXISTS',
+      message: `Project README "${readmeRel}" already exists and overwrite=false.`,
+      offendingIds: [readmeRel],
+      suggestedFix: 'Pass overwrite=true or choose a new projectDir.',
+    });
+  }
+
+  const starterTemplate = args.starterCircuit ?? 'pneumatic_basic';
+  const starterFileName = (args.starterFileName ?? 'main.ct').trim();
+  const starterLower = starterFileName.toLowerCase();
+  if (
+    !starterFileName ||
+    starterFileName.startsWith('.') ||
+    starterFileName.includes('/') ||
+    starterFileName.includes('\\') ||
+    starterFileName.includes('..') ||
+    starterFileName.includes(':') ||
+    path.posix.basename(starterFileName) !== starterFileName ||
+    (!starterLower.endsWith('.ct') && !starterLower.endsWith('.fsim.json'))
+  ) {
+    throw new EngineeringError({
+      category: 'AccessDenied',
+      code: 'INVALID_STARTER_FILENAME',
+      message: `starterFileName "${String(args.starterFileName)}" must be a safe single-segment .ct or .fsim.json filename inside circuits/.`,
+      offendingIds: [String(args.starterFileName ?? '')],
+      suggestedFix: 'Use a basename like "main.ct" or "starter.fsim.json" without path separators or "..".',
+    });
+  }
 
   const circuitsDirAbs = path.join(projectDirAbs, 'circuits');
   fs.mkdirSync(circuitsDirAbs, { recursive: true });
 
   const sheetSize: SheetSizePreset = args.sheetSize ?? 'DIN_A3_LANDSCAPE';
-  const starterTemplate = args.starterCircuit ?? 'pneumatic_basic';
-  const starterFileName = args.starterFileName ?? 'main.ct';
   const now = new Date().toISOString();
 
   let starterCircuitPath: string | null = null;
@@ -690,7 +720,7 @@ export function handleCircuitBuild(
 ) {
   ctx.guard.ensureRootExists({ createIfMissing: true });
   const abs = ctx.guard.resolveCircuitPath(args.path);
-  if (fs.existsSync(abs) && args.overwrite === false) {
+  if (fs.existsSync(abs) && args.overwrite !== true) {
     throw new EngineeringError({
       category: 'AccessDenied',
       code: 'FILE_ALREADY_EXISTS',
@@ -729,11 +759,12 @@ export function handleCircuitBuild(
     });
   }
 
-  const patched = applyCircuitPatch(baseDoc, ops);
+  const patched = applyCircuitPatch(baseDoc, ops, { autoLayout: false });
+  const isNativeCtTarget = args.path.toLowerCase().endsWith('.ct');
   const builtDoc =
     args.autoLayout === false
       ? patched.document
-      : autoLayoutCircuit(patched.document, { incremental: false });
+      : autoLayoutCircuit(patched.document, { incremental: false, skipRouting: isNativeCtTarget });
 
   const saved = saveCircuitWithPostcondition(ctx, args.path, builtDoc);
   const svgPreview = renderCircuitToSvg(saved.postcondition.reparsedDocument);
@@ -860,9 +891,20 @@ export function handleCircuitApplyPatch(
 
 export function handleCircuitGenerateFromSpec(
   ctx: McpToolContext,
-  args: CircuitSpecRequest & { path: string; verifySequence?: boolean },
+  args: CircuitSpecRequest & { path: string; verifySequence?: boolean; overwrite?: boolean },
 ) {
   ctx.guard.ensureRootExists({ createIfMissing: true });
+  const abs = ctx.guard.resolveCircuitPath(args.path);
+  if (fs.existsSync(abs) && args.overwrite !== true) {
+    throw new EngineeringError({
+      category: 'AccessDenied',
+      code: 'FILE_ALREADY_EXISTS',
+      message: `Circuit file "${args.path}" already exists and overwrite=false.`,
+      offendingIds: [args.path],
+      suggestedFix: 'Pass overwrite=true or choose a new filename.',
+    });
+  }
+
   const doc = generateCircuitFromSpec({
     title: args.title,
     sheetSize: args.sheetSize,

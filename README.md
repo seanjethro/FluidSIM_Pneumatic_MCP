@@ -1,13 +1,14 @@
-# `fluidsim-pneumatics-mcp`
+# `fluidsim-pneumatics-mcp` (`v3.0.0`)
 
-100% headless, cross-platform, agent-native **Model Context Protocol (MCP)** server over `stdio` for **Festo FluidSIM Pneumatics 4.5** (`.ct` and `.fsim.json` circuits).
+100% headless, cross-platform, agent-native **Model Context Protocol (MCP)** server for **Festo FluidSIM Pneumatics 4.5** (`.ct` and `.fsim.json` circuits).
 
-## Key Capabilities
-- **Zero GUI / Zero OS Dependencies:** Pure Node.js 20+ / TypeScript over `stdio`. Runs identically on Linux, WSL, macOS, and Windows.
-- **Native FluidSIM 4.5 `.ct` Codec (Empirically Verified):** Full binary container codec (`XOR 0x9A` + LZ/RLE profiles `W=2048` & `W=512`), 0-based gate/connection AST parser, lossless roundtrip preservation, catalog-accurate port coordinates, orthogonal `L` polyline wire geometry, and 23/34 empirically verified FluidSIM 4.5 class IDs validated against 6 real golden `.ct` fixtures (`docs/CT_FORMAT_4_5.md`).
-- **Semantic Topology Authoring & Declarative Spec Generator:** Agents specify ISO 1219 components, ports, labels (`Y1`, `K1`, `a0`, `a1`), and logical connections — `layoutRouter` enforces topology-aware column alignment, guaranteed zero-overlap fixed-point placement, and corridor-aware orthogonal routing. `circuit_generate_from_spec` supports single-acting & double-acting actuators, simultaneous motions (`"A+B+"`), dwell timers (`"WAIT:500ms"`), 2–4+ group cascades, electro-pneumatic step-chains, continuous auto-repeat verification, and E-stop checks.
-- **Closed-Loop Verification & Coupled Simulator:** Static pneumatic/electrical linter (`validator.ts`) and deterministic coupled discrete-time simulator (`electricalSolver.ts` + `pneumaticSolver.ts` + `sequenceVerifier.ts`) detecting opposing pilots, exhaust blockage, actuator overload stall, live shorts, and relay chatter with machine-readable `offendingIds` and `suggestedFix`.
-- **Hardened Boundaries:** `read-only` vs `authoring` access modes, strict workspace path & symlink jail, atomic temp-file writes with transactional rollback on postcondition failure, `dryRun` patch previews, cursor pagination, and operator-capped payload byte budgets.
+## Key Capabilities (`v3.0.0`)
+- **Zero GUI / Zero OS Dependencies:** Pure Node.js 20+ / TypeScript over `stdio` or hardened Streamable HTTP. Runs identically on Linux, WSL, macOS, and Windows.
+- **Strictly Acyclic 9-Level Architecture:** Clean modular separation across `core -> registry -> ir -> routing -> layout -> (safety | codec | simulator) -> workflows -> mcp -> bin`, mechanically verified with zero exemptions and Tarjan SCC cycle detection (`npm run check-arch`).
+- **Native FluidSIM 4.5 `.ct` Codec (Empirically Verified):** Full binary container codec (`XOR 0x9A` + LZ/RLE profiles `W=2048` & `W=512`, all 4 official magic prefixes, RLE ring wrap, `COPREVIEW` & `BEGIN_FSPREVIEW` preservation, anti-bomb decompression bounds), decomposed AST import/emit, **54/54** empirically verified component definitions in `src/registry/fluidsim45Registry.ts`, accurate inline port terminators (`EX3` silencer vs `EX1 + S closed B T` blind plug vs `EX4` open exhaust), and tested against **473** official FluidSIM 4.5 `.ct` and `sym/*.ct` files (`docs/CT_FORMAT_4_5.md`).
+- **High-Speed Layout, Bitmap A* Routing & Headless SVG Renderer:** Top-down hierarchical placement (`layoutRouter`), O(1) bitmap obstacle/port-halo A* orthogonal wire routing (`wireRouter`), collision-free label placement (`labelPlacer`), and built-in ISO 1219 SVG schematic preview (`workflows/svgRenderer`, 128 KB MCP payload budget).
+- **Closed-Loop Verification & Coupled Physics Simulator:** Static pneumatic/electrical validator (`validator.ts`) and decomposed coupled solver (`pneumatic/*`, `electricalSolver.ts`, `simulator.ts`, `sequenceVerifier.ts`) supporting `air_motor`, nodal throttle conductance, trapped check-valve pressures, `PEW` pressure switches, `5/3` exhaust centers, `WAIT:` dwell timing verification, simultaneous motion checks, IEC labels (`-1A1`, `CYL_A`), and strict E-stop safety verification.
+- **Hardened Boundaries & Transactional Safety:** `read-only` vs `authoring` access modes, `overwrite: false` defaults on mutating tools, multi-level ancestor realpath/symlink/ADS/reserved-name workspace jail, atomic writes with unconditional rollback on roundtrip/F6/F9 failures, safe HTTP defaults (`127.0.0.1` + `read-only`, mandatory `--auth-token` for non-loopback authoring, `Host`/`Origin` DNS-rebinding protection, path-redacted `/health`, rate limits), and `SECURITY.md`.
 
 ## CLI Usage
 
@@ -21,6 +22,9 @@ npm run inspect-ct -- --check-golden
 # Start stdio MCP server in authoring mode
 npm run mcp -- serve --workspace ./workspace --mode authoring
 
+# Start local Streamable HTTP server cleanly (read-only by default on 127.0.0.1)
+npm run dev
+
 # Generate ready-to-paste MCP client configuration
 npm run mcp -- print-config --client vscode --workspace ./workspace
 npm run mcp -- print-config --client antigravity --workspace ./workspace
@@ -29,9 +33,12 @@ npm run mcp -- print-config --client claude --workspace ./workspace
 npm run mcp -- print-config --client codex --workspace ./workspace
 ```
 
-## Development & Tests
+## Development & 8-Gate Trust Pyramid Verification
 
 ```bash
 npm run typecheck
 npm test
+npm run check-arch
+npm run build
+npm run verify
 ```

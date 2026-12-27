@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { CircuitDocument, MirrorMode } from '../contracts/circuit';
+import type { CircuitDocument, MirrorMode } from '../core/circuit';
 import { serializeCircuitDocument } from '../codec/ctSerializer';
 import { decodeCtContainer } from '../codec/ctBinaryCodec';
 import { verifyCtValveSolverInvariants } from '../codec/ctValveCompiler';
-import { verifyCtVisualLayoutInvariants } from '../codec/ctTextCompiler';
-import { generateCircuitFromSpec } from '../authoring/specGenerator';
-import { renderCircuitToSvg } from '../codec/ctSvgRenderer';
-import { autoLayoutCircuit } from '../authoring/layoutRouter';
+import { verifyCtVisualLayoutInvariants } from '../codec/ctInvariants';
+import { generateCircuitFromSpec } from '../workflows/specGenerator';
+import { renderCircuitToSvg } from '../workflows/svgRenderer';
+import { autoLayoutCircuit } from '../layout/layoutRouter';
 
 const ROTATIONS: readonly (0 | 90 | 180 | 270)[] = [0, 90, 180, 270];
 const MIRRORS: readonly MirrorMode[] = ['none', 'horizontal', 'vertical', 'both'];

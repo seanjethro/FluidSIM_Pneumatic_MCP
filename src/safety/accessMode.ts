@@ -1,4 +1,4 @@
-import { EngineeringError } from '../contracts/errors';
+import { EngineeringError } from '../core/errors';
 
 export type AccessMode = 'read-only' | 'authoring';
 

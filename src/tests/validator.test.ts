@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { CircuitDocument } from '../contracts/circuit';
+import type { CircuitDocument } from '../core/circuit';
 import { validateCircuitStatic } from '../simulator/validator';
 
 function makeDoc(
