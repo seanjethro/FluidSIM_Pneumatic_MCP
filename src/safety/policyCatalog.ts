@@ -22,7 +22,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: false,
     requiresAuthoring: false,
     defaultMaxPayloadBytes: 32_768,
-    description: 'Inspect workspace root, access mode, catalog count, and circuit file health.',
+    description: 'Inspect workspace root, mode, catalog count, and circuit health.',
   },
   catalog_search: {
     name: 'catalog_search',
@@ -30,7 +30,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: false,
     requiresAuthoring: false,
     defaultMaxPayloadBytes: 32_768,
-    description: 'Search FluidSIM 4.5 component schemas, ports, and valid parameter keys.',
+    description: 'Search FluidSIM 4.5 component schemas, ports, and params.',
   },
   fluidsim_doctor: {
     name: 'fluidsim_doctor',
@@ -38,7 +38,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: false,
     requiresAuthoring: false,
     defaultMaxPayloadBytes: 16_384,
-    description: 'Run headless codec self-test, workspace permissions, and catalog integrity checks.',
+    description: 'Run headless codec, workspace, and catalog self-tests.',
   },
 
   // Group B: Semantic Inspection
@@ -48,7 +48,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: false,
     requiresAuthoring: false,
     defaultMaxPayloadBytes: 24_576,
-    description: 'Compact single-call overview of a circuit file with immediate validation counts.',
+    description: 'Compact overview of circuit components, inputs, layoutReview, and validation.',
   },
   circuit_export_netlist: {
     name: 'circuit_export_netlist',
@@ -56,7 +56,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: false,
     requiresAuthoring: false,
     defaultMaxPayloadBytes: 32_768,
-    description: 'Export LLM-optimized semantic netlist (json or compact-text) with zero geometry noise.',
+    description: 'Export compact semantic netlist (compact-text or json).',
   },
   circuit_get_label_map: {
     name: 'circuit_get_label_map',
@@ -64,7 +64,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: false,
     requiresAuthoring: false,
     defaultMaxPayloadBytes: 24_576,
-    description: 'Cross-reference map of cylinders, distance rules, switches, relays, solenoids, and valve pilots.',
+    description: 'Map distance rules, coils, solenoids, and broken bindings.',
   },
   circuit_query_components: {
     name: 'circuit_query_components',
@@ -72,7 +72,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: false,
     requiresAuthoring: false,
     defaultMaxPayloadBytes: 32_768,
-    description: 'Paginated filtered component lookup with full parameters and connected neighbors.',
+    description: 'Paginated filtered component lookup with params and neighbors.',
   },
   circuit_render_svg: {
     name: 'circuit_render_svg',
@@ -80,7 +80,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: false,
     requiresAuthoring: false,
     defaultMaxPayloadBytes: 131_072,
-    description: 'Inspect the saved schematic, its layoutReview and named problem lines. Use includeSvg=false for counts or true for visual review before delivery.',
+    description: 'Render SVG and inspect layoutReview/defects (includeSvg=false for counts).',
   },
 
   // Group C: Headless Authoring & Refactoring
@@ -90,7 +90,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: true,
     requiresAuthoring: true,
     defaultMaxPayloadBytes: 16_384,
-    description: 'Create a FluidSIM project folder inside the workspace with optional starter circuit.',
+    description: 'Create a FluidSIM project folder with manifest, README, and optional starter.',
   },
   circuit_create: {
     name: 'circuit_create',
@@ -98,7 +98,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: true,
     requiresAuthoring: true,
     defaultMaxPayloadBytes: 16_384,
-    description: 'Create a new circuit file from a standard template inside the workspace jail.',
+    description: 'Create a new circuit from a template (blank, pneumatic_basic, electro_pneumatic_24v).',
   },
   circuit_build: {
     name: 'circuit_build',
@@ -106,7 +106,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: true,
     requiresAuthoring: true,
     defaultMaxPayloadBytes: 32_768,
-    description: 'Build by topology. Use one group per branch, one short sectionLabel per group, named nets and portTerminators. Compares layouts before saving. Inspect layoutReview and circuit_render_svg before delivery.',
+    description: 'Build circuit by topology (group/sectionLabel, nets, portTerminators); auto-layouts and verifies.',
   },
   circuit_clone: {
     name: 'circuit_clone',
@@ -114,7 +114,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: true,
     requiresAuthoring: true,
     defaultMaxPayloadBytes: 16_384,
-    description: 'Clone an existing circuit file to a new path (optionally converting between .fsim.json and .ct).',
+    description: 'Clone a circuit file (optionally converting format or setting newTitle).',
   },
   circuit_rename: {
     name: 'circuit_rename',
@@ -122,7 +122,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: true,
     requiresAuthoring: true,
     defaultMaxPayloadBytes: 16_384,
-    description: 'Rename or move a circuit file inside the workspace jail.',
+    description: 'Rename or move a circuit file inside the workspace.',
   },
   circuit_delete: {
     name: 'circuit_delete',
@@ -130,7 +130,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: true,
     requiresAuthoring: true,
     defaultMaxPayloadBytes: 16_384,
-    description: 'Delete a circuit file inside the workspace jail.',
+    description: 'Delete a circuit file (requires confirm=true).',
   },
   circuit_apply_patch: {
     name: 'circuit_apply_patch',
@@ -138,7 +138,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: true,
     requiresAuthoring: true,
     defaultMaxPayloadBytes: 24_576,
-    description: 'Transactional batch mutation with preflight, auto-layout, atomic write, and postcondition checks.',
+    description: 'Transactional batch patch with preflight, auto-layout, postcondition checks, and dryRun.',
   },
   circuit_generate_from_spec: {
     name: 'circuit_generate_from_spec',
@@ -146,7 +146,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: true,
     requiresAuthoring: true,
     defaultMaxPayloadBytes: 32_768,
-    description: 'One-shot declarative generator for pneumatic/electro-pneumatic sequence circuits with verification.',
+    description: 'Generate and optionally verify a pneumatic or electro-pneumatic sequence circuit.',
   },
   circuit_auto_layout: {
     name: 'circuit_auto_layout',
@@ -154,7 +154,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: true,
     requiresAuthoring: true,
     defaultMaxPayloadBytes: 16_384,
-    description: 'Compare the existing drawing with automatic layouts. dryRun=true previews layoutComparison without writing. Resolves hard collisions first, then reduces crossings, detours, bends and length.',
+    description: 'Compare and apply DIN ISO 1219 layout/routing (dryRun=true previews without saving).',
   },
 
   // Group D: Verification & Headless Simulation
@@ -164,7 +164,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: false,
     requiresAuthoring: false,
     defaultMaxPayloadBytes: 32_768,
-    description: 'Run static pneumatic, electrical, label-binding, and opposing-pilot lint rules.',
+    description: 'Run static pneumatic, electrical, binding, and FluidSIM .ct F6/F9 checks.',
   },
   circuit_simulate: {
     name: 'circuit_simulate',
@@ -172,7 +172,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: false,
     requiresAuthoring: false,
     defaultMaxPayloadBytes: 32_768,
-    description: 'Run deterministic coupled electrical + pneumatic discrete-time simulation.',
+    description: 'Run discrete-time coupled electrical + pneumatic simulation.',
   },
   circuit_verify_sequence: {
     name: 'circuit_verify_sequence',
@@ -180,7 +180,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: false,
     requiresAuthoring: false,
     defaultMaxPayloadBytes: 24_576,
-    description: 'Execute scripted triggers and assert actuator sequence and optional E-stop compliance.',
+    description: 'Simulate scripted inputs and verify actuator sequence and optional E-stop.',
   },
 };
 

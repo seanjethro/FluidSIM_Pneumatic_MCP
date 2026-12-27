@@ -5,7 +5,7 @@ import express from 'express';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { isInitializeRequest, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, isInitializeRequest, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { EngineeringError, errResult, okResult } from '../core/errors';
 import { assertPayloadBudget, DEFAULT_MAX_PAYLOAD_BYTES } from '../core/pagination';
 import { enforceToolPolicy, TOOL_POLICIES } from '../safety/policyCatalog';
@@ -408,6 +408,52 @@ export function createFluidsimMcpServer(options: CreateServerOptions): {
           ...(tool.inputSchema ? { inputSchema: sanitizeGeminiJsonSchema(tool.inputSchema) } : {}),
         })),
       };
+    });
+  }
+
+  // Ensure MCP SDK input-validation / unknown-tool errors return crisp structured JSON envelopes
+  const originalCallTool = internalHandlers?.get('tools/call');
+  if (originalCallTool) {
+    server.server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
+      const toolName = (req as { params?: { name?: unknown } })?.params?.name;
+      const result = (await originalCallTool(req, extra)) as {
+        isError?: boolean;
+        content?: Array<{ type: string; text?: string }>;
+        [k: string]: unknown;
+      };
+      if (result?.isError && Array.isArray(result.content) && result.content[0]?.type === 'text') {
+        const txt = result.content[0].text ?? '';
+        let alreadyStructured = false;
+        try {
+          const parsed = JSON.parse(txt) as { ok?: unknown; error?: unknown };
+          if (parsed && parsed.ok === false && parsed.error && typeof parsed.error === 'object') {
+            alreadyStructured = true;
+          }
+        } catch {
+          alreadyStructured = false;
+        }
+        if (!alreadyStructured) {
+          const cleanMsg = txt.replace(/^MCP error -?\d+:\s*/i, '').trim() || 'Invalid tool arguments.';
+          const isUnknown = /Tool .+ not found/i.test(cleanMsg);
+          const failure = errResult(
+            new EngineeringError({
+              category: isUnknown ? 'AccessDenied' : 'InvalidTopology',
+              code: isUnknown ? 'UNKNOWN_TOOL' : 'INVALID_TOOL_ARGUMENTS',
+              message: cleanMsg,
+              offendingIds: typeof toolName === 'string' && toolName ? [toolName] : [],
+              suggestedFix: isUnknown
+                ? 'Call tools/list to inspect available fluidsim-pneumatics-mcp tools.'
+                : 'Check required parameters and types in the tool schema and retry.',
+            }),
+          );
+          return {
+            ...result,
+            isError: true,
+            content: [{ type: 'text' as const, text: JSON.stringify(failure) }],
+          };
+        }
+      }
+      return result;
     });
   }
 

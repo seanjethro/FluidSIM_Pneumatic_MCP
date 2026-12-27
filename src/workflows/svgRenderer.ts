@@ -12,6 +12,7 @@ import type { CircuitDocument, ComponentNode, ConnectionEdge, FluidSimFlippedCod
 import {
   mirrorToFlippedCode,
   transformBox,
+  transformNormal,
   transformSymPrimitivesMm,
   type RectMm,
   type RotationDeg,
@@ -20,6 +21,7 @@ import {
 import { normalizeCircuitTopology } from '../ir/lowerTopology';
 import { getFluidSim45Prototype } from '../registry/fluidsim45Registry';
 import {
+  estimateTextBoxSizeMm,
   evaluateLabelMetrics,
   placeSchematicLabels,
   rectOverlapArea,
@@ -30,7 +32,7 @@ import {
 } from '../routing/labelPlacer';
 import { routeDocumentConnectionsMm } from '../routing/wireRouter';
 import { symbolPort, symbolRotation } from '../routing/schematicGeometry';
-import { isDirectionalValveType } from '../codec/ctSymbolLibrary';
+import { computePistonRodBoxMm, isDirectionalValveType } from '../codec/ctSymbolLibrary';
 import { buildValveSymPrimitives } from '../codec/ctValveCompiler';
 import { readNativeDrawing } from './nativeDrawing';
 
@@ -108,6 +110,20 @@ function getSymbolGeometryMm(comp: ComponentNode): {
       { kind: 'rect', x1: piston - 0.45, x2: piston + 0.45, y1: 1, y2: 2 * mid - 1, fill: true },
       { kind: 'rect', x1: piston, x2: proto.sizeMm.width + 4 + fraction * 8, y1: mid - 0.7, y2: mid + 0.7 },
     );
+    if (comp.type === 'cylinder_single_acting') {
+      const sx0 = piston + 0.45;
+      const sx1 = proto.sizeMm.width - 0.35;
+      const coils = 6;
+      for (let k = 0; k < coils; k++) {
+        const xa = sx0 + ((sx1 - sx0) * k) / coils;
+        const xb = sx0 + ((sx1 - sx0) * (k + 1)) / coils;
+        const ya = k % 2 === 0 ? 1.6 : 2 * mid - 1.6;
+        const yb = k % 2 === 0 ? 2 * mid - 1.6 : 1.6;
+        primitives.push({ kind: 'line', x1: xa, y1: ya, x2: xb, y2: yb });
+      }
+    }
+  } else if (proto.symPrimitives2 && proto.symPrimitives2.length > 0) {
+    primitives.push(...proto.symPrimitives2);
   }
   return { baseW: proto.sizeMm.width, baseH: proto.sizeMm.height, primitives };
 }
@@ -187,6 +203,221 @@ function renderPrimitiveSvg(prim: SymPrimitive, ox: number, oy: number, stroke: 
     return `<path d="M ${sx.toFixed(2)} ${sy.toFixed(2)} A ${r.toFixed(2)} ${r.toFixed(2)} 0 ${largeArc} 0 ${ex.toFixed(2)} ${ey.toFixed(2)}" fill="none" stroke="${stroke}" stroke-width="${sw}"/>`;
   }
   return '';
+}
+
+function appendSupplementaryLabels(
+  placedLabels: PlacedTextLabel[],
+  comps: ReadonlyArray<{
+    comp: ComponentNode;
+    boxMm: RectMm;
+    pistonRodBoxMm?: RectMm;
+    isJunction: boolean;
+    isValve: boolean;
+  }>,
+  reservedBoxes: readonly RectMm[],
+  wireSegments: readonly WireSegmentMm[],
+  safeBounds: RectMm,
+): void {
+  const ACTUATION_TAG_TYPES = new Set(['solenoid', 'roller', 'idle_return_roller']);
+  const fontSizeMm = 2.8;
+  const obstacles: RectMm[] = [...reservedBoxes];
+  for (const c of comps) {
+    if (c.isJunction) continue;
+    obstacles.push(c.boxMm);
+    if (c.pistonRodBoxMm) obstacles.push(c.pistonRodBoxMm);
+    if (c.comp.type === 'valve_2_2') {
+      const { rot, flipped } = getOrientation(c.comp);
+      for (const [isLeft, act] of [[true, c.comp.leftActuation], [false, c.comp.rightActuation]] as const) {
+        if (!act || act.type === 'none') continue;
+        const dir = transformNormal(isLeft ? 'W' : 'E', rot, flipped);
+        const wing = 6.2;
+        if (dir === 'W') obstacles.push({ x: c.boxMm.x - wing, y: c.boxMm.y, width: wing, height: c.boxMm.height });
+        else if (dir === 'E') obstacles.push({ x: c.boxMm.x + c.boxMm.width, y: c.boxMm.y, width: wing, height: c.boxMm.height });
+        else if (dir === 'N') obstacles.push({ x: c.boxMm.x, y: c.boxMm.y - wing, width: c.boxMm.width, height: wing });
+        else obstacles.push({ x: c.boxMm.x, y: c.boxMm.y + c.boxMm.height, width: c.boxMm.width, height: wing });
+      }
+    }
+  }
+
+  const placeOne = (
+    id: string,
+    ownerId: string,
+    text: string,
+    b: RectMm,
+    isValve: boolean,
+    sideDir?: 'N' | 'S' | 'E' | 'W',
+    isProtruding22?: boolean,
+  ): void => {
+    const { width: w, height: h } = estimateTextBoxSizeMm(text, fontSizeMm);
+    const gap = isValve ? (isProtruding22 ? 6.6 : 2.2) : 2.6;
+    const cx = b.x + b.width / 2 - w / 2;
+    const cy = b.y + b.height / 2 - h / 2;
+    const cands: Array<{ x: number; y: number; pref: number }> = [];
+
+    if (sideDir === 'W') {
+      cands.push(
+        { x: b.x - w - gap, y: cy, pref: 0 },
+        { x: b.x - w - gap, y: b.y, pref: 1 },
+        { x: b.x - w - gap, y: b.y + b.height - h, pref: 2 },
+        { x: b.x, y: b.y - h - 2.6, pref: 3 },
+        { x: b.x, y: b.y + b.height + 2.6, pref: 4 },
+      );
+    } else if (sideDir === 'E') {
+      cands.push(
+        { x: b.x + b.width + gap, y: cy, pref: 0 },
+        { x: b.x + b.width + gap, y: b.y, pref: 1 },
+        { x: b.x + b.width + gap, y: b.y + b.height - h, pref: 2 },
+        { x: b.x + b.width - w, y: b.y - h - 2.6, pref: 3 },
+        { x: b.x + b.width - w, y: b.y + b.height + 2.6, pref: 4 },
+      );
+    } else if (sideDir === 'N') {
+      cands.push(
+        { x: cx, y: b.y - h - gap, pref: 0 },
+        { x: b.x, y: b.y - h - gap, pref: 1 },
+        { x: b.x + b.width - w, y: b.y - h - gap, pref: 2 },
+      );
+    } else if (sideDir === 'S') {
+      cands.push(
+        { x: cx, y: b.y + b.height + gap, pref: 0 },
+        { x: b.x, y: b.y + b.height + gap, pref: 1 },
+        { x: b.x + b.width - w, y: b.y + b.height + gap, pref: 2 },
+      );
+    }
+
+    cands.push(
+      { x: b.x + b.width + gap, y: cy, pref: 5 },
+      { x: b.x - w - gap, y: cy, pref: 6 },
+      { x: cx, y: b.y - h - 2.6, pref: 7 },
+      { x: cx, y: b.y + b.height + 2.6, pref: 8 },
+      { x: b.x, y: b.y - h - 2.6, pref: 9 },
+      { x: b.x, y: b.y + b.height + 2.6, pref: 10 },
+    );
+    for (const off of [4.0, 8.0, 12.5, 17.5, 23.0, 29.0]) {
+      cands.push(
+        { x: b.x - w - gap - off, y: cy, pref: 14 + off },
+        { x: b.x + b.width + gap + off, y: cy, pref: 15 + off },
+        { x: cx, y: b.y - h - 2.6 - off, pref: 16 + off },
+        { x: cx, y: b.y + b.height + 2.6 + off, pref: 17 + off },
+        { x: b.x - w - gap - off, y: b.y - h - 2.6, pref: 18 + off },
+        { x: b.x + b.width + gap + off, y: b.y - h - 2.6, pref: 19 + off },
+        { x: b.x - w - gap - off, y: b.y + b.height + 2.6, pref: 20 + off },
+        { x: b.x + b.width + gap + off, y: b.y + b.height + 2.6, pref: 21 + off },
+      );
+    }
+    cands.sort((a, b2) => a.pref - b2.pref);
+
+    let bestBox: RectMm = {
+      x: Math.max(safeBounds.x, Math.min(safeBounds.x + safeBounds.width - w, cands[0].x)),
+      y: Math.max(safeBounds.y, Math.min(safeBounds.y + safeBounds.height - h, cands[0].y)),
+      width: w,
+      height: h,
+    };
+    let bestScore = Number.POSITIVE_INFINITY;
+    let bestObsHit = true;
+    let bestWireHits = 0;
+
+    for (const c of cands) {
+      const box: RectMm = {
+        x: Number(Math.max(safeBounds.x, Math.min(safeBounds.x + safeBounds.width - w, c.x)).toFixed(2)),
+        y: Number(Math.max(safeBounds.y, Math.min(safeBounds.y + safeBounds.height - h, c.y)).toFixed(2)),
+        width: w,
+        height: h,
+      };
+      let score = c.pref;
+      let obsHit = false;
+      for (const obs of obstacles) {
+        const area = rectOverlapArea(box, obs, 0.4);
+        if (area > 0) {
+          score += 5_000 + area * 200;
+          obsHit = true;
+        }
+      }
+      for (const pl of placedLabels) {
+        const area = rectOverlapArea(box, pl.boxMm, 0.5);
+        if (area > 0) {
+          score += 4_000 + area * 200;
+          obsHit = true;
+        }
+      }
+      let wireHits = 0;
+      for (const seg of wireSegments) {
+        if (segmentIntersectsRect(seg, box, 0.5)) {
+          wireHits += 1;
+          score += 2_000;
+        }
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        bestBox = box;
+        bestObsHit = obsHit;
+        bestWireHits = wireHits;
+        if (!obsHit && wireHits === 0 && c.pref <= 1) break;
+      }
+    }
+
+    placedLabels.push({
+      id,
+      ownerId,
+      kind: 'designation',
+      text,
+      xMm: bestBox.x,
+      yMm: bestBox.y,
+      widthMm: bestBox.width,
+      heightMm: bestBox.height,
+      fontSizeMm,
+      boxMm: bestBox,
+      hadObstacleOverlap: bestObsHit,
+      wireHitCount: bestWireHits,
+    });
+  };
+
+  for (const r of comps) {
+    if (r.isJunction) continue;
+    const ownerLabels = new Set(
+      placedLabels
+        .filter((l) => l.ownerId === r.comp.id && l.kind === 'designation')
+        .map((l) => l.text.trim()),
+    );
+    const { rot, flipped } = getOrientation(r.comp);
+    const compLbl = r.comp.label?.trim();
+
+    if (compLbl && ownerLabels.size === 0) {
+      let sideDir: 'N' | 'S' | 'E' | 'W' | undefined;
+      if (r.isValve) {
+        const matchedLeft =
+          r.comp.leftActuation &&
+          ACTUATION_TAG_TYPES.has(r.comp.leftActuation.type) &&
+          r.comp.leftActuation.label?.trim() === compLbl;
+        const matchedRight =
+          r.comp.rightActuation &&
+          ACTUATION_TAG_TYPES.has(r.comp.rightActuation.type) &&
+          r.comp.rightActuation.label?.trim() === compLbl;
+        if (matchedLeft) sideDir = transformNormal('W', rot, flipped);
+        else if (matchedRight) sideDir = transformNormal('E', rot, flipped);
+      }
+      placeOne(`lbl_${r.comp.id}`, r.comp.id, compLbl, r.boxMm, r.isValve, sideDir, r.comp.type === 'valve_2_2');
+      ownerLabels.add(compLbl);
+    }
+
+    if (r.isValve) {
+      for (const [isLeft, act] of [[true, r.comp.leftActuation], [false, r.comp.rightActuation]] as const) {
+        if (!act || !ACTUATION_TAG_TYPES.has(act.type)) continue;
+        const actLbl = act.label?.trim();
+        if (!actLbl || ownerLabels.has(actLbl)) continue;
+        const sideDir = transformNormal(isLeft ? 'W' : 'E', rot, flipped);
+        placeOne(
+          `lbl_${r.comp.id}_${isLeft ? 'L' : 'R'}`,
+          r.comp.id,
+          actLbl,
+          r.boxMm,
+          true,
+          sideDir,
+          r.comp.type === 'valve_2_2',
+        );
+        ownerLabels.add(actLbl);
+      }
+    }
+  }
 }
 
 export function renderCircuitToSvg(
@@ -298,6 +529,7 @@ export function renderCircuitToSvg(
       });
     }
 
+    const pistonRodBoxMm = computePistonRodBoxMm(comp, originX, originY);
     const transformedPrims = transformSymPrimitivesMm(geom.primitives, geom.baseW, geom.baseH, rot, flipped);
     const hasElec = proto?.gates.some((g) => g.domain === 'electrical') ?? false;
     const hasPneu = proto?.gates.some((g) => g.domain === 'pneumatic') ?? false;
@@ -309,6 +541,7 @@ export function renderCircuitToSvg(
       originX,
       originY,
       boxMm,
+      pistonRodBoxMm,
       primitives: transformedPrims,
       isJunction,
       isActuator,
@@ -399,6 +632,7 @@ export function renderCircuitToSvg(
     label: r.comp.label,
     sectionLabel: r.comp.sectionLabel,
     sectionCenterMm: r.comp.layout?.sectionCenterMm,
+    group: r.comp.group,
     boxMm: r.boxMm,
     pistonRodBoxMm: r.pistonRodBoxMm,
     isActuator: r.isActuator,
@@ -406,12 +640,22 @@ export function renderCircuitToSvg(
     isJunction: r.isJunction && !r.comp.layout?.tapOffsetsMm,
   }));
 
-  const placedLabels = native?.labels ?? placeSchematicLabels({
-    symbols: labelables,
-    wireSegmentsMm: wireSegments,
-    sheetBoundsMm: safeBounds,
-    reservedBoxesMm: reservedBoxes,
-  });
+  const placedLabels: PlacedTextLabel[] = [
+    ...(native?.labels ??
+      placeSchematicLabels({
+        symbols: labelables,
+        wireSegmentsMm: wireSegments,
+        sheetBoundsMm: safeBounds,
+        reservedBoxesMm: reservedBoxes,
+      })),
+  ];
+  appendSupplementaryLabels(
+    placedLabels,
+    [...resolved.values()],
+    reservedBoxes,
+    wireSegments,
+    safeBounds,
+  );
 
   const compList = [...resolved.values()].filter((r) => !r.isJunction);
 

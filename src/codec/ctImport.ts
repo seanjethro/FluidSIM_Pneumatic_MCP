@@ -251,9 +251,9 @@ export function parseCtContainerToDocument(
     break;
   }
 
-  const rawToMmX = (rx: number): number => Math.round(((rx - parsedOriginX) / parsedUnitPerMm) * 10) / 10;
+  const rawToMmX = (rx: number): number => Math.round(((rx - parsedOriginX) / parsedUnitPerMm) * 100) / 100;
   const rawToMmY = (ry: number): number =>
-    Math.round(((ry - parsedOriginY) / parsedUnitPerMm + parsedYShiftMm) * 10) / 10;
+    Math.round(((ry - parsedOriginY) / parsedUnitPerMm + parsedYShiftMm) * 100) / 100;
 
   const usedIds = new Set<string>();
   const allocId = (preferred: string): string => {

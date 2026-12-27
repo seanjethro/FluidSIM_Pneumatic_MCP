@@ -41,7 +41,7 @@ import {
   type PreservedCtSections,
 } from './ctAst';
 import { isDefaultA4Header, type CtCompressionProfile } from './ctBinaryCodec';
-import { CtSymbolAllocator, isDirectionalValveType } from './ctSymbolLibrary';
+import { computePistonRodBoxMm, CtSymbolAllocator, isDirectionalValveType } from './ctSymbolLibrary';
 import { compileFluidSim45Valve } from './ctValveCompiler';
 
 interface EmittedCtObj {
@@ -334,7 +334,7 @@ function buildComponentSolverProps(comp: ComponentNode): string[] {
     }
     case 'electrical_counter':
       props.push(' S N_FEST B T');
-      props.push(` S N I ${typeof p.presetCount === 'number' ? Math.max(1, Math.round(p.presetCount)) : 3}`);
+      props.push(` S N F ${typeof p.presetCount === 'number' ? Math.max(1, Math.round(p.presetCount)) : 3}`);
       break;
     case 'indicator_lamp':
       props.push(` S sig_color I ${bgrColorToInt(typeof p.color === 'string' ? p.color : 'green')}`);
@@ -411,7 +411,12 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
     maxDocXMm = Math.max(maxDocXMm, c.layout.x + box.w + 18);
     maxDocYMm = Math.max(maxDocYMm, c.layout.y + box.h + 18);
   }
-  const yShiftMm = Number.isFinite(minCompYMm) ? Math.max(0, Math.min(32, minCompYMm)) : 32;
+  const hasSectionHeaders = laidOut.components.some((c) => Boolean(c.sectionLabel));
+  const yShiftMm = Number.isFinite(minCompYMm)
+    ? Math.max(0, Math.min(hasSectionHeaders ? 16 : 32, minCompYMm))
+    : hasSectionHeaders
+      ? 16
+      : 32;
 
   const availW = printable.maxX - printable.minX - 24 * 1024;
   const availH = printable.maxY - printable.minY - 24 * 1024;
@@ -748,6 +753,8 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
         type: comp.type,
         label: comp.label,
         sectionLabel: comp.sectionLabel,
+        sectionCenterMm: comp.layout?.sectionCenterMm,
+        group: comp.group,
         boxMm: { x: unionXMm, y: unionYMm, width: unionWMm, height: unionHMm },
       });
       continue;
@@ -1001,6 +1008,9 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
       labelableSymbols.push({
         id: comp.id,
         type: comp.type,
+        sectionLabel: comp.sectionLabel,
+        sectionCenterMm: comp.layout?.sectionCenterMm,
+        group: comp.group,
         boxMm: { x: lxMm, y: lyMm, width: tBox.w, height: tBox.h },
         isJunction: true,
       });
@@ -1044,7 +1054,10 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
       cls = 'E_S031';
     } else if (comp.type === 'pushbutton_nc' && comp.params.detent === true) {
       cls = 'E_S032';
-    } else if (comp.type === 'pressure_switch_differential' && wiredPorts.has('P2')) {
+    } else if (
+      comp.type === 'pressure_switch_differential' &&
+      (wiredPorts.has('P2') || embeddedExhByHostPort.has(`${comp.id}::P2`))
+    ) {
       // Official FluidSIM 4.5 PSW1 only supports 1 pneumatic gate; promote 2-port differential switch to PEW.
       cls = 'PEW';
     }
@@ -1113,7 +1126,7 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
     routingObstacles.push({ ownerId: compObjId, cls, x1, y1, x2, y2 });
 
     const useTwoGatePav1 =
-      comp.type === 'vacuum_suction_nozzle' && embeddedExhByHostPort.has(`${comp.id}::3`);
+      comp.type === 'vacuum_suction_nozzle' && !wiredPorts.has('3');
     const useOneGatePsw1 =
       comp.type === 'pressure_switch_differential' && cls === 'PSW1';
     const gates = useTwoGatePav1
@@ -1504,7 +1517,9 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
       label: hasSignalTag ? undefined : comp.label,
       sectionLabel: comp.sectionLabel,
       sectionCenterMm: comp.layout?.sectionCenterMm,
+      group: comp.group,
       boxMm: { x: lxMm, y: lyMm, width: tBox.w, height: tBox.h },
+      pistonRodBoxMm: computePistonRodBoxMm(comp, lxMm, lyMm),
       isActuator,
       isValve,
     });

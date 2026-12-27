@@ -51,10 +51,19 @@ export function readNativeDrawing(doc: CircuitDocument) {
     const x = (port.x1 + port.x2) / 2, y = (port.y1 + port.y2) / 2;
     const waypoints: Point2D[] = [];
     for (const line of port.props) {
-      const match = line.match(/^L (-?\d+) (-?\d+) (-?\d+) (-?\d+)$/);
+      const match = line.match(/^\s*L\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)$/);
       if (!match) continue;
-      if (!waypoints.length) waypoints.push(point(x + Number(match[1]) - 5120, y + Number(match[2]) - 5120));
-      waypoints.push(point(x + Number(match[3]) + 5120, y + Number(match[4]) + 5120));
+      const p1 = point(x + Number(match[1]) - 5120, y + Number(match[2]) - 5120);
+      const p2 = point(x + Number(match[3]) + 5120, y + Number(match[4]) + 5120);
+      if (!waypoints.length) {
+        waypoints.push(p1);
+      } else {
+        const last = waypoints[waypoints.length - 1];
+        if (Math.abs(p1.x - last.x) > 1e-4 || Math.abs(p1.y - last.y) > 1e-4) {
+          waypoints.push(p1);
+        }
+      }
+      waypoints.push(p2);
     }
     if (waypoints.length > 1) bridges.push({ id: 'bridge/' + c.portObjA,
       from: {componentId: '', port: String(c.portObjA)}, to: {componentId: '', port: String(c.portObjB)},

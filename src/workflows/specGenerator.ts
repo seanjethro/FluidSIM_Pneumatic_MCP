@@ -239,6 +239,29 @@ export function generateCircuitFromSpec(spec: CircuitSpecRequest): CircuitDocume
   }
 
   const startMode: StartMode = spec.startMode ?? 'single-cycle';
+  if (
+    spec.controlMethod !== 'direct' &&
+    spec.controlMethod !== 'pneumatic-cascade' &&
+    spec.controlMethod !== 'electro-pneumatic-step-chain' &&
+    spec.controlMethod !== 'electro-pneumatic-latch'
+  ) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'INVALID_CONTROL_METHOD',
+      message: `Unsupported controlMethod "${String(spec.controlMethod)}".`,
+      offendingIds: [],
+      suggestedFix: 'Use one of: direct, pneumatic-cascade, electro-pneumatic-step-chain, electro-pneumatic-latch.',
+    });
+  }
+  if (startMode !== 'single-cycle' && startMode !== 'continuous') {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'INVALID_START_MODE',
+      message: `Unsupported startMode "${String(startMode)}".`,
+      offendingIds: [],
+      suggestedFix: 'Use "single-cycle" or "continuous".',
+    });
+  }
   const includeEStop = spec.includeEStop ?? false;
 
   const components: ComponentNode[] = [];

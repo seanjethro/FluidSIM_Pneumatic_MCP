@@ -63,17 +63,47 @@ export function handleWorkspaceStatus(
   };
 }
 
+function scoreCatalogMatch(
+  def: ReturnType<typeof searchCatalog>[number],
+  query: string,
+): number {
+  const q = query.trim().toLowerCase();
+  if (!q) return 0;
+  const norm = (s: string): string => s.toLowerCase().replace(/[_-]+/g, ' ');
+  const nq = norm(q);
+  const typeL = def.type.toLowerCase();
+  const typeN = norm(def.type);
+  const nameL = def.displayName.toLowerCase();
+  const nameN = norm(def.displayName);
+  const idL = def.fluidsim45Id.toLowerCase();
+
+  if (typeL === q || typeN === nq || idL === q || nameL === q || nameN === nq) return 100;
+  if (typeL.startsWith(q) || typeN.startsWith(nq) || nameL.startsWith(q) || nameN.startsWith(nq)) return 80;
+  if (typeL.includes(q) || typeN.includes(nq) || nameL.includes(q) || nameN.includes(nq)) return 60;
+  if (def.keywords.some((k) => k.toLowerCase() === q || norm(k) === nq)) return 50;
+  if (def.keywords.some((k) => k.toLowerCase().includes(q) || norm(k).includes(nq))) return 35;
+  if (def.category.toLowerCase().includes(q) || norm(def.category).includes(nq)) return 20;
+  return 10;
+}
+
 export function handleCatalogSearch(
   ctx: McpToolContext,
   args: CatalogSearchFilter & { cursor?: string; limit?: number; maxBytes?: number },
 ) {
-  const matches = searchCatalog({
+  const rawMatches = searchCatalog({
     query: args.query,
     category: args.category,
     domain: args.domain,
     portCount: args.portCount,
     actuationType: args.actuationType,
-  }).map((def) => ({
+  });
+
+  const q = args.query?.trim() ?? '';
+  const ordered = q
+    ? [...rawMatches].sort((a, b) => scoreCatalogMatch(b, q) - scoreCatalogMatch(a, q))
+    : rawMatches;
+
+  const matches = ordered.map((def) => ({
     componentType: def.type,
     displayName: def.displayName,
     category: def.category,
@@ -97,7 +127,7 @@ export function handleCatalogSearch(
 
   const paged = paginateWithBudget(
     matches,
-    { cursor: args.cursor, limit: args.limit, maxBytes: args.maxBytes },
+    { cursor: args.cursor, limit: args.limit ?? 30, maxBytes: args.maxBytes },
     ctx.maxPayloadBytes,
   );
 

@@ -23,6 +23,7 @@ export interface LabelableSymbol {
   id: string;
   type: string;
   label?: string;
+  group?: string;
   sectionLabel?: string;
   sectionCenterMm?: number;
   boxMm: RectMm;
@@ -146,16 +147,19 @@ function generateCandidatePositions(
   h: number,
 ): Array<{ x: number; y: number; prefPenalty: number }> {
   const b = sym.boxMm;
-  const gap = sym.isValve ? 5 : 2.6;
+  const gap = sym.isValve ? 4.2 : 2.6;
+  const valveSideGap = 7.5;
   const cx = b.x + b.width / 2 - w / 2;
   const cy = b.y + b.height / 2 - h / 2;
 
   const base: Array<{ x: number; y: number; prefPenalty: number }> = [];
 
   if (sym.type === 'pneumatic_manifold') {
-    base.push({ x: b.x, y: b.y - h - gap, prefPenalty: 0 },
+    base.push(
+      { x: b.x, y: b.y - h - gap, prefPenalty: 0 },
       { x: b.x + 10, y: b.y - h - gap, prefPenalty: 1 },
-      { x: b.x, y: b.y + b.height + gap, prefPenalty: 2 });
+      { x: b.x, y: b.y + b.height + gap, prefPenalty: 2 },
+    );
   } else if (sym.isActuator) {
     base.push(
       { x: b.x, y: b.y - h - gap, prefPenalty: 0 },
@@ -166,16 +170,20 @@ function generateCandidatePositions(
       { x: b.x + b.width + gap, y: cy, prefPenalty: 6 },
     );
   } else if (sym.isValve) {
+    // Keep +-6.5mm horizontal clearance from solenoid/pilot/spring actuation glyphs
     base.push(
-      { x: b.x, y: b.y - h - gap, prefPenalty: 0 },
-      { x: b.x - w - gap, y: cy, prefPenalty: 0 },
-      { x: b.x - w - gap, y: b.y, prefPenalty: 1 },
-      { x: b.x + b.width + gap, y: cy, prefPenalty: 2 },
-      { x: b.x + b.width + gap, y: b.y, prefPenalty: 3 },
-      { x: b.x - w - gap, y: b.y + b.height - h, prefPenalty: 4 },
-      { x: b.x + b.width + gap, y: b.y + b.height - h, prefPenalty: 5 },
-      { x: cx, y: b.y - h - gap, prefPenalty: 7 },
-      { x: cx, y: b.y + b.height + gap, prefPenalty: 8 },
+      { x: b.x - w - valveSideGap, y: cy, prefPenalty: 0 },
+      { x: b.x + b.width + valveSideGap, y: cy, prefPenalty: 1 },
+      { x: b.x - w - valveSideGap, y: b.y, prefPenalty: 2 },
+      { x: b.x + b.width + valveSideGap, y: b.y, prefPenalty: 3 },
+      { x: b.x - w - valveSideGap, y: b.y + b.height - h, prefPenalty: 4 },
+      { x: b.x + b.width + valveSideGap, y: b.y + b.height - h, prefPenalty: 5 },
+      { x: b.x - w - 1.5, y: b.y - h - 3.5, prefPenalty: 6 },
+      { x: b.x + b.width + 1.5, y: b.y - h - 3.5, prefPenalty: 7 },
+      { x: b.x - w - 1.5, y: b.y + b.height + 3.5, prefPenalty: 8 },
+      { x: b.x + b.width + 1.5, y: b.y + b.height + 3.5, prefPenalty: 9 },
+      { x: cx, y: b.y - h - gap, prefPenalty: 11 },
+      { x: cx, y: b.y + b.height + gap, prefPenalty: 12 },
     );
   } else {
     base.push(
@@ -190,21 +198,26 @@ function generateCandidatePositions(
     );
   }
 
-  const ringOffsets = [4.5, 8.5, 13.0];
+  const sideBaseGap = sym.isValve ? valveSideGap : gap;
+  const ringOffsets = [4.0, 8.0, 12.5, 17.5, 23.0, 29.0];
   for (const off of ringOffsets) {
     base.push(
-      { x: b.x - w - gap - off, y: cy, prefPenalty: 10 + off },
-      { x: b.x + b.width + gap + off, y: cy, prefPenalty: 11 + off },
-      { x: cx, y: b.y - h - gap - off, prefPenalty: 12 + off },
-      { x: cx, y: b.y + b.height + gap + off, prefPenalty: 13 + off },
-      { x: b.x - w - gap - off, y: b.y - h - gap, prefPenalty: 14 + off },
-      { x: b.x + b.width + gap + off, y: b.y - h - gap, prefPenalty: 15 + off },
-      { x: b.x - w - gap - off, y: b.y + b.height + gap, prefPenalty: 16 + off },
-      { x: b.x + b.width + gap + off, y: b.y + b.height + gap, prefPenalty: 17 + off },
+      { x: b.x - w - sideBaseGap - off, y: cy, prefPenalty: 14 + off },
+      { x: b.x + b.width + sideBaseGap + off, y: cy, prefPenalty: 15 + off },
+      { x: cx, y: b.y - h - gap - off, prefPenalty: 16 + off },
+      { x: cx, y: b.y + b.height + gap + off, prefPenalty: 17 + off },
+      { x: b.x - w - sideBaseGap - off, y: b.y - h - gap, prefPenalty: 18 + off },
+      { x: b.x + b.width + sideBaseGap + off, y: b.y - h - gap, prefPenalty: 19 + off },
+      { x: b.x - w - sideBaseGap - off, y: b.y + b.height + gap, prefPenalty: 20 + off },
+      { x: b.x + b.width + sideBaseGap + off, y: b.y + b.height + gap, prefPenalty: 21 + off },
+      { x: cx - off, y: b.y - h - gap, prefPenalty: 22 + off },
+      { x: cx + off, y: b.y - h - gap, prefPenalty: 23 + off },
+      { x: cx - off, y: b.y + b.height + gap, prefPenalty: 24 + off },
+      { x: cx + off, y: b.y + b.height + gap, prefPenalty: 25 + off },
     );
   }
 
-  return base;
+  return base.sort((a, b) => a.prefPenalty - b.prefPenalty);
 }
 
 /**
@@ -225,6 +238,13 @@ export function placeSchematicLabels(input: LabelPlacementInput): PlacedTextLabe
   for (const s of symbols) {
     obstacles.push(s.boxMm);
     if (s.pistonRodBoxMm) obstacles.push(s.pistonRodBoxMm);
+    if (s.isValve && !s.isJunction) {
+      // Reserve +-6.5mm horizontal wings for solenoid/manual-override/spring glyphs
+      obstacles.push(
+        { x: s.boxMm.x - 6.5, y: s.boxMm.y, width: 6.5, height: s.boxMm.height },
+        { x: s.boxMm.x + s.boxMm.width, y: s.boxMm.y, width: 6.5, height: s.boxMm.height },
+      );
+    }
   }
 
   const placed: PlacedTextLabel[] = [];
@@ -259,58 +279,103 @@ export function placeSchematicLabels(input: LabelPlacementInput): PlacedTextLabe
 
     let wireHits = 0;
     for (const seg of wireSegmentsMm) {
-      if (segmentIntersectsRect(seg, cand, 0.45)) {
+      if (segmentIntersectsRect(seg, cand, 0.5)) {
         wireHits += 1;
-        score += 220;
+        score += 2_000;
       }
     }
 
     return { score, obstacleHit, wireHits };
   };
 
-  const sections = new Map<string, LabelableSymbol[]>();
+  const symbolsByGroup = new Map<string, LabelableSymbol[]>();
+  const sectionLabelsPerGroup = new Map<string, Set<string>>();
+  for (const s of symbols) {
+    if (!s.group) continue;
+    const gList = symbolsByGroup.get(s.group) ?? [];
+    gList.push(s);
+    symbolsByGroup.set(s.group, gList);
+    if (s.sectionLabel) {
+      const secSet = sectionLabelsPerGroup.get(s.group) ?? new Set<string>();
+      secSet.add(s.sectionLabel);
+      sectionLabelsPerGroup.set(s.group, secSet);
+    }
+  }
+
+  const sections = new Map<string, { ownerId: string; syms: LabelableSymbol[] }>();
   for (const s of symbols) {
     if (!s.sectionLabel) continue;
-    const list = sections.get(s.sectionLabel) ?? [];
+    const existing = sections.get(s.sectionLabel);
+    const list = existing?.syms ?? [];
     list.push(s);
-    sections.set(s.sectionLabel, list);
+    sections.set(s.sectionLabel, {
+      ownerId: existing?.ownerId ?? s.id,
+      syms: list,
+    });
   }
 
   let sectionIdx = 0;
-  for (const [secTitle, groupSyms] of sections.entries()) {
+  for (const [secTitle, entry] of sections.entries()) {
     sectionIdx += 1;
-    const minX = Math.min(...groupSyms.map((s) => s.boxMm.x));
-    const maxX = Math.max(...groupSyms.map((s) => s.boxMm.x + s.boxMm.width));
-    const minY = Math.min(...groupSyms.map((s) => s.boxMm.y));
-    const maxY = Math.max(...groupSyms.map((s) => s.boxMm.y + s.boxMm.height));
+    const expanded = new Map<string, LabelableSymbol>();
+    for (const s of entry.syms) {
+      expanded.set(s.id, s);
+      if (s.group && sectionLabelsPerGroup.get(s.group)?.size === 1) {
+        for (const gs of symbolsByGroup.get(s.group) ?? []) {
+          expanded.set(gs.id, gs);
+        }
+      }
+    }
+    const groupSyms = Array.from(expanded.values());
+    const spanSyms = groupSyms.some((s) => !s.isJunction)
+      ? groupSyms.filter((s) => !s.isJunction)
+      : groupSyms;
+    const minX = Math.min(...spanSyms.map((s) => s.boxMm.x));
+    const maxX = Math.max(...spanSyms.map((s) => s.boxMm.x + s.boxMm.width));
+    const minY = Math.min(...spanSyms.map((s) => s.boxMm.y));
+    const maxY = Math.max(...spanSyms.map((s) => s.boxMm.y + s.boxMm.height));
     const { width, height } = estimateTextBoxSizeMm(secTitle, sectionFontMm);
 
-    const centerX = (minX + maxX) / 2 - width / 2;
-    const candidates: Array<{ x: number; y: number; prefPenalty: number }> = [
-      ...groupSyms.filter(s => s.sectionCenterMm !== undefined).map(s => ({
-        x: s.sectionCenterMm! - width / 2, y: 35, prefPenalty: -5,
-      })),
-      { x: centerX, y: Math.max(sheetBoundsMm.y + 1, minY - height - 5), prefPenalty: 0 },
-      { x: minX, y: Math.max(sheetBoundsMm.y + 1, minY - height - 5), prefPenalty: 2 },
-      { x: maxX - width, y: Math.max(sheetBoundsMm.y + 1, minY - height - 5), prefPenalty: 3 },
-      { x: centerX, y: sheetBoundsMm.y + 2, prefPenalty: 4 },
-      { x: minX, y: sheetBoundsMm.y + 2, prefPenalty: 5 },
-      { x: maxX - width, y: sheetBoundsMm.y + 2, prefPenalty: 6 },
-      { x: centerX, y: Math.max(sheetBoundsMm.y + 1, minY - height - 11), prefPenalty: 7 },
-      { x: minX, y: Math.max(sheetBoundsMm.y + 1, minY - height - 11), prefPenalty: 8 },
-      { x: centerX, y: Math.max(sheetBoundsMm.y + 1, minY - height - 18), prefPenalty: 9 },
-      { x: centerX, y: maxY + 5, prefPenalty: 10 },
-      { x: minX, y: maxY + 5, prefPenalty: 11 },
-      { x: maxX - width, y: maxY + 5, prefPenalty: 12 },
-      { x: centerX, y: maxY + 12, prefPenalty: 14 },
-      { x: minX - width - 4, y: minY, prefPenalty: 16 },
-      { x: maxX + 4, y: minY, prefPenalty: 17 },
-      { x: centerX, y: sheetBoundsMm.y + 8, prefPenalty: 18 },
-      { x: minX + 12, y: sheetBoundsMm.y + 2, prefPenalty: 19 },
-      { x: minX - 12, y: sheetBoundsMm.y + 2, prefPenalty: 20 },
-    ];
+    const explicitCenter = groupSyms.find((s) => s.sectionCenterMm !== undefined)?.sectionCenterMm;
+    const targetCenterX = explicitCenter ?? (minX + maxX) / 2;
+    const centerX = targetCenterX - width / 2;
+    const band0Y = Math.max(sheetBoundsMm.y + 1, 22);
+    const isBottomRailSection = minY > 120 && explicitCenter === undefined;
 
-    let bestBox = clampToBounds({ x: centerX, y: sheetBoundsMm.y + 2, width, height }, sheetBoundsMm);
+    const candidates: Array<{ x: number; y: number; prefPenalty: number }> = isBottomRailSection
+      ? [
+          { x: centerX, y: Math.max(sheetBoundsMm.y + 1, minY - height - 5), prefPenalty: 0 },
+          { x: minX, y: Math.max(sheetBoundsMm.y + 1, minY - height - 5), prefPenalty: 2 },
+          { x: minX - width - 4, y: minY, prefPenalty: 4 },
+          { x: maxX + 4, y: minY, prefPenalty: 5 },
+          { x: centerX, y: maxY + 5, prefPenalty: 7 },
+          { x: minX, y: maxY + 5, prefPenalty: 8 },
+          { x: centerX, y: band0Y, prefPenalty: 14 },
+        ]
+      : [
+          { x: centerX, y: band0Y, prefPenalty: -10 },
+          { x: centerX, y: Math.max(sheetBoundsMm.y + 1, 20), prefPenalty: -8 },
+          { x: centerX, y: Math.max(sheetBoundsMm.y + 1, 24), prefPenalty: -7 },
+          { x: minX, y: band0Y, prefPenalty: -5 },
+          { x: maxX - width, y: band0Y, prefPenalty: -4 },
+          { x: centerX - 10, y: band0Y, prefPenalty: -3 },
+          { x: centerX + 10, y: band0Y, prefPenalty: -2 },
+          { x: centerX - 20, y: band0Y, prefPenalty: -1 },
+          { x: centerX + 20, y: band0Y, prefPenalty: 0 },
+          { x: centerX, y: Math.max(sheetBoundsMm.y + 1, minY - height - 5), prefPenalty: 2 },
+          { x: minX, y: Math.max(sheetBoundsMm.y + 1, minY - height - 5), prefPenalty: 4 },
+          { x: maxX - width, y: Math.max(sheetBoundsMm.y + 1, minY - height - 5), prefPenalty: 5 },
+          { x: centerX, y: Math.max(sheetBoundsMm.y + 1, minY - height - 11), prefPenalty: 7 },
+          { x: centerX, y: Math.max(sheetBoundsMm.y + 1, minY - height - 18), prefPenalty: 9 },
+          { x: centerX, y: maxY + 5, prefPenalty: 10 },
+          { x: minX, y: maxY + 5, prefPenalty: 11 },
+          { x: maxX - width, y: maxY + 5, prefPenalty: 12 },
+          { x: centerX, y: maxY + 12, prefPenalty: 14 },
+          { x: minX - width - 4, y: minY, prefPenalty: 16 },
+          { x: maxX + 4, y: minY, prefPenalty: 17 },
+        ];
+
+    let bestBox = clampToBounds({ x: centerX, y: band0Y, width, height }, sheetBoundsMm);
     let bestScore = Number.POSITIVE_INFINITY;
     let bestObsHit = true;
     let bestWireHits = 0;
@@ -328,7 +393,7 @@ export function placeSchematicLabels(input: LabelPlacementInput): PlacedTextLabe
 
     placed.push({
       id: `sec_label_${sectionIdx}`,
-      ownerId: groupSyms[0].id,
+      ownerId: entry.ownerId,
       kind: 'section',
       text: secTitle,
       xMm: bestBox.x,

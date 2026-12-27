@@ -570,6 +570,79 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
     });
   }
 
+  if (options.supplyPressureBar !== undefined) {
+    if (typeof options.supplyPressureBar !== 'number' || !Number.isFinite(options.supplyPressureBar) || options.supplyPressureBar <= 0) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'INVALID_SIM_OPTIONS',
+        message: `supplyPressureBar must be a finite positive number (got ${String(options.supplyPressureBar)}).`,
+        offendingIds: [],
+        suggestedFix: 'Set supplyPressureBar between 0.5 and 12 bar (default 6.0).',
+      });
+    }
+  }
+  if (options.timeFactor !== undefined) {
+    if (typeof options.timeFactor !== 'number' || !Number.isFinite(options.timeFactor) || options.timeFactor <= 0) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'INVALID_SIM_OPTIONS',
+        message: `timeFactor must be a finite positive number (got ${String(options.timeFactor)}).`,
+        offendingIds: [],
+        suggestedFix: 'Set timeFactor > 0 (e.g. 1 for real-time).',
+      });
+    }
+  }
+  if (options.inputs !== undefined) {
+    if (!Array.isArray(options.inputs)) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'INVALID_SIM_OPTIONS',
+        message: 'inputs must be an array of input events.',
+        offendingIds: [],
+        suggestedFix: 'Pass inputs as [{ label, action, atMs, durationMs? }].',
+      });
+    }
+    for (let idx = 0; idx < options.inputs.length; idx++) {
+      const ev = options.inputs[idx];
+      if (!ev || typeof ev.label !== 'string' || ev.label.trim().length === 0) {
+        throw new EngineeringError({
+          category: 'InvalidTopology',
+          code: 'INVALID_SIM_OPTIONS',
+          message: `inputs[${idx}].label must be a non-empty string.`,
+          offendingIds: [],
+          suggestedFix: 'Specify a valid input label such as "S1" or "-1M1".',
+        });
+      }
+      if (ev.action !== 'press' && ev.action !== 'release' && ev.action !== 'toggle' && ev.action !== 'hold') {
+        throw new EngineeringError({
+          category: 'InvalidTopology',
+          code: 'INVALID_SIM_OPTIONS',
+          message: `inputs[${idx}].action "${String(ev.action)}" is unsupported.`,
+          offendingIds: [ev.label],
+          suggestedFix: 'Use one of: "press", "release", "toggle", "hold".',
+        });
+      }
+      if (typeof ev.atMs !== 'number' || !Number.isFinite(ev.atMs) || ev.atMs < 0) {
+        throw new EngineeringError({
+          category: 'InvalidTopology',
+          code: 'INVALID_SIM_OPTIONS',
+          message: `inputs[${idx}].atMs must be a finite number >= 0.`,
+          offendingIds: [ev.label],
+          suggestedFix: 'Provide a non-negative timestamp atMs in milliseconds.',
+        });
+      }
+      if (ev.durationMs !== undefined && (typeof ev.durationMs !== 'number' || !Number.isFinite(ev.durationMs) || ev.durationMs <= 0)) {
+        throw new EngineeringError({
+          category: 'InvalidTopology',
+          code: 'INVALID_SIM_OPTIONS',
+          message: `inputs[${idx}].durationMs must be a positive finite number.`,
+          offendingIds: [ev.label],
+          suggestedFix: 'Specify a positive durationMs in milliseconds.',
+        });
+      }
+    }
+  }
+
   const stepMs = rawStep;
   const durationMs = rawDur;
   const sampleIntervalMs = Math.max(stepMs, options.sampleIntervalMs ?? 50);

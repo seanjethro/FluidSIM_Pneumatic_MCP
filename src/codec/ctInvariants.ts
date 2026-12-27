@@ -468,9 +468,18 @@ export function verifyCtVisualLayoutInvariants(
 
     if (obj.cls === 'PSW1') {
       const pswGates = ast.gates.filter((g) => g.parentId === obj.idx);
-      if (pswGates.length > 1) {
+      if (pswGates.length !== 1) {
         formatErrors.push(
           `PSW1#O${obj.objId} emits ${pswGates.length} gates (official FluidSIM 4.5 PSW1 supports strictly 1 gate; use PEW for 2-port differential switches).`,
+        );
+      }
+    }
+
+    if (obj.cls === 'PAV1') {
+      const pavGates = ast.gates.filter((g) => g.parentId === obj.idx);
+      if (pavGates.length !== 2) {
+        formatErrors.push(
+          `PAV1#O${obj.objId} emits ${pavGates.length} gates (official FluidSIM 4.5 PAV1 supports strictly 2 gates: 1 and 1v).`,
         );
       }
     }

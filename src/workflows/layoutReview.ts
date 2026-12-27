@@ -21,13 +21,13 @@ export function layoutReview(d: SvgLayoutDiagnostics, native: NativeCheck) {
     ...(d.diagonalSegments ? ['DIAGONAL_LINE'] : []),
     ...(d.outOfBoundsCount ? ['OUT_OF_BOUNDS'] : []),
     ...(d.labelOverlaps ? ['LABEL_OVERLAP'] : []),
-    ...(d.labelWireHits ? ['LABEL_ON_LINE'] : []),
   ];
-  const status = blockers.length ? 'blocked' : d.wireCrossings || d.detours ? 'review' : 'pass';
+  const status = blockers.length ? 'blocked' : d.wireCrossings || d.detours || d.labelWireHits ? 'review' : 'pass';
   const examples = [...native.findings.map(f => f.message), ...d.details].sort((a,b) =>
     Number(/^(Crossing|Long route)/.test(a)) - Number(/^(Crossing|Long route)/.test(b)));
   return {
     status, blockers, examples: examples.slice(0, 6).map(s => s.slice(0, 180)),
+    labelWireHits: d.labelWireHits,
     crossings: d.wireCrossings, bends: d.bendCount, detours: d.detours,
     lengthMm: d.totalWireLengthMm,
     nextAction: status === 'blocked'
@@ -44,7 +44,7 @@ export function reviewDocument(doc: CircuitDocument, native: NativeCheck) {
 
 type Review = ReturnType<typeof layoutReview>;
 function cost(review: Review) {
-  return review.crossings * 12 + review.detours * 8 + review.bends * 2 + review.lengthMm / 50;
+  return review.labelWireHits * 25 + review.crossings * 12 + review.detours * 8 + review.bends * 2 + review.lengthMm / 50;
 }
 
 /** Evaluate the serialized target, including native gate expansion. No trial

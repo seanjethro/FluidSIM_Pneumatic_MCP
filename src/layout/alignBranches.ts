@@ -6,153 +6,539 @@ import { symbolPort, symbolRotation } from '../routing/schematicGeometry';
 type Link = { node: ComponentNode; port: string; peerPort: string };
 const terminal = (n: ComponentNode) => ['blind_plug', 'exhaust_silencer'].includes(n.type);
 const valve = (n: ComponentNode) => /^valve_[2345]_[23]$/.test(n.type);
+const actuator = (n: ComponentNode) => /^(cylinder_|swivel_drive|vacuum_sucker|air_motor)/.test(n.type);
+const supplyAcc = (n: ComponentNode) =>
+  ['pressure_switch_pew', 'pressure_switch_differential', 'pressure_gauge', 'accumulator', 'pressure_regulator', 'shutoff_valve', 'air_filter'].includes(n.type);
 const size = (n: ComponentNode) => {
   const s = getFluidSim45Prototype(n.type)!.sizeMm;
   return transformBox(s.width, s.height, symbolRotation(n));
 };
 const round = (n: number) => Number(n.toFixed(2));
 const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
-const name = (n: ComponentNode) => n.group || n.label || n.id;
-const byName = (a: ComponentNode, b: ComponentNode) => name(a).localeCompare(name(b), 'en', { numeric: true }) ||
+const name = (n: ComponentNode) => n.sectionLabel || n.group || n.label || n.id;
+const byName = (a: ComponentNode, b: ComponentNode) =>
+  name(a).localeCompare(name(b), 'en', { numeric: true }) ||
   (a.label || a.id).localeCompare(b.label || b.id, 'en', { numeric: true });
 
+function nudgeMonotoneTaps(
+  taps: Array<{ x: number; port: string }>,
+  minX: number,
+  maxX: number,
+  minGap = 6.5,
+): Array<{ x: number; port: string }> {
+  const sorted = [...taps].sort((a, b) => a.x - b.x || a.port.localeCompare(b.port, 'en', { numeric: true }));
+  for (let i = 0; i < sorted.length; i++) {
+    sorted[i].x = Math.max(minX, Math.min(maxX, sorted[i].x));
+    if (i > 0 && sorted[i].x < sorted[i - 1].x + minGap) {
+      sorted[i].x = sorted[i - 1].x + minGap;
+    }
+  }
+  if (sorted.length > 0 && sorted[sorted.length - 1].x > maxX) {
+    sorted[sorted.length - 1].x = maxX;
+    for (let i = sorted.length - 2; i >= 0; i--) {
+      if (sorted[i].x > sorted[i + 1].x - minGap) {
+        sorted[i].x = sorted[i + 1].x - minGap;
+      }
+    }
+    if (sorted[0].x < minX) {
+      const shift = minX - sorted[0].x;
+      for (const t of sorted) t.x += shift;
+    }
+  }
+  for (const t of sorted) t.x = round(t.x);
+  return sorted;
+}
+
 /**
- * Alternative to the general layered drawing. Discover independent working branches
- * by removing common supply and exhaust nodes. Place each level at a fixed distance
- * from the valve row, following connected port centres instead of symbol centres.
- * Never partially apply a candidate if a column is too narrow or a device is unknown.
+ * Deterministic ISO 1219 aligned branch & manifold rail layout (Band 0..5).
+ * Discovers independent working branches by separating common supply/exhaust nodes,
+ * places all actuators on Band 2, inline devices evenly inside Band 3, directional
+ * power valves on Band 4, and full-width supply/exhaust rails on Band 5.
+ * Never partially applies a candidate if a branch cannot fit cleanly.
  */
 export function alignBranches(doc: CircuitDocument, width: number, height: number): boolean {
-  if (doc.connections.some(e => e.domain !== 'pneumatic') ||
-      doc.components.some(c => !getFluidSim45Prototype(c.type))) return false;
+  if (
+    doc.connections.some((e) => e.domain !== 'pneumatic') ||
+    doc.components.some((c) => !getFluidSim45Prototype(c.type))
+  ) {
+    return false;
+  }
+
   const nodes = structuredClone(doc.components);
-  const byId = new Map(nodes.map(c => [c.id, c]));
-  const links = new Map(nodes.map(n => [n, [] as Link[]]));
+  const byId = new Map(nodes.map((c) => [c.id, c]));
+  const links = new Map(nodes.map((n) => [n, [] as Link[]]));
   for (const e of doc.connections) {
-    const a = byId.get(e.from.componentId), b = byId.get(e.to.componentId);
+    const a = byId.get(e.from.componentId);
+    const b = byId.get(e.to.componentId);
     if (!a || !b) return false;
     links.get(a)!.push({ node: b, port: e.from.port, peerPort: e.to.port });
     links.get(b)!.push({ node: a, port: e.to.port, peerPort: e.from.port });
   }
   const adjacent = (n: ComponentNode) => links.get(n)!;
-  const feeds = nodes.filter(n => n.type === 'pneumatic_junction' &&
-    adjacent(n).some(l => ['air_source','air_service_unit'].includes(l.node.type)));
-  if (feeds.length > 1) return false;
-  const supply = (n: ComponentNode) => ['air_source', 'air_service_unit', 'pneumatic_manifold'].includes(n.type) ||
-    feeds.includes(n);
-  const pilotTarget = (n: ComponentNode) => adjacent(n).find(l => l.port === '2' && valve(l.node) && ['12','14'].includes(l.peerPort));
-  const pending = new Set(nodes.filter(n => !terminal(n) && !supply(n)));
+
+  const backbone = new Set<ComponentNode>(
+    nodes.filter((n) => ['air_source', 'air_service_unit', 'pneumatic_manifold'].includes(n.type)),
+  );
+  const feeds: ComponentNode[] = [];
+  const supplyAccessories: ComponentNode[] = [];
+
+  // A junction is supply-eligible if every non-junction neighbor is a supply source,
+  // terminal, valve supply port ('1'), or leaf supply accessory.
+  const isLeafSupplyAcc = (n: ComponentNode): boolean => {
+    if (!supplyAcc(n)) return false;
+    const nonTerm = adjacent(n).filter((l) => !terminal(l.node));
+    return (
+      nonTerm.length === 1 &&
+      (backbone.has(nonTerm[0].node) || nonTerm[0].node.type === 'pneumatic_junction')
+    );
+  };
+  const isSupplyJunctionCand = (n: ComponentNode): boolean => {
+    if (n.type !== 'pneumatic_junction') return false;
+    return adjacent(n).every(
+      (l) =>
+        l.node.type === 'pneumatic_junction' ||
+        backbone.has(l.node) ||
+        terminal(l.node) ||
+        (valve(l.node) && l.peerPort === '1') ||
+        isLeafSupplyAcc(l.node),
+    );
+  };
+
+  // BFS from sources/FRL through supply-eligible junctions & leaf accessories
+  const bfsQueue: ComponentNode[] = [...backbone];
+  while (bfsQueue.length > 0) {
+    const cur = bfsQueue.shift()!;
+    for (const { node: nbr } of adjacent(cur)) {
+      if (backbone.has(nbr) || terminal(nbr)) continue;
+      if (isSupplyJunctionCand(nbr)) {
+        backbone.add(nbr);
+        feeds.push(nbr);
+        bfsQueue.push(nbr);
+      } else if (isLeafSupplyAcc(nbr)) {
+        backbone.add(nbr);
+        supplyAccessories.push(nbr);
+      }
+    }
+  }
+
+  const supply = (n: ComponentNode) => backbone.has(n);
+  const pilotTarget = (n: ComponentNode) =>
+    adjacent(n).find((l) => l.port === '2' && valve(l.node) && ['12', '14'].includes(l.peerPort));
+
+  const pending = new Set(nodes.filter((n) => !terminal(n) && !supply(n)));
   const groups: ComponentNode[][] = [];
   for (const n of pending) {
     const group = [n];
     pending.delete(n);
     for (const member of group) {
-      for (const { node } of adjacent(member)) if (pending.delete(node)) group.push(node);
-    }
-    if (!group.some(valve)) return false;
-    groups.push(group.sort(byName));
-  }
-  const key = (group: ComponentNode[]) => group.find(c => c.group) ??
-    group.find(c => /^(cylinder_|swivel_drive|vacuum_sucker|air_motor)/.test(c.type)) ?? group[0];
-  groups.sort((a, b) => byName(key(a), key(b)));
-  const span = (width - 36) / groups.length;
-  if (!groups.length || span < 64) return false;
-  const level = new Map<ComponentNode, number>();
-  const rows = groups.map(group => {
-    const queue = group.filter(valve);
-    for (const n of queue) level.set(n, 0);
-    for (const n of queue) {
-      for (const { node } of adjacent(n)) {
-        if (supply(node) || terminal(node) || level.has(node)) continue;
-        level.set(node, level.get(n)! + 1);
-        queue.push(node);
+      for (const { node } of adjacent(member)) {
+        if (pending.delete(node)) group.push(node);
       }
     }
-    const result: ComponentNode[][] = [];
-    for (const n of group) (result[level.get(n)!] ??= []).push(n);
-    return result;
-  });
-  const buses = nodes.filter(n => n.type === 'pneumatic_manifold');
-  const sources = nodes.filter(n => n.type === 'air_source');
-  const services = nodes.filter(n => n.type === 'air_service_unit');
+    if (!group.some(valve)) return false;
+    if (group.filter(actuator).length > 2 || group.filter(valve).length > 3) return false;
+    groups.push(group.sort(byName));
+  }
+
+  const key = (group: ComponentNode[]) =>
+    group.find((c) => c.sectionLabel) ??
+    group.find((c) => c.group) ??
+    group.find(actuator) ??
+    group[0];
+  groups.sort((a, b) => byName(key(a), key(b)));
+
+  if (!groups.length || (width - 36) / groups.length < 60) return false;
+
+  const buses = nodes.filter((n) => n.type === 'pneumatic_manifold');
+  const sources = nodes.filter((n) => n.type === 'air_source');
+  const services = nodes.filter((n) => n.type === 'air_service_unit');
   if (sources.length > 1 || services.length > 1 || buses.length > 2) return false;
-  const depth = Math.max(...level.values());
-  const start = nodes.some(n => n.sectionLabel) ? 59 : 43;
-  const valveY = height - (buses.length > 1 ? 103 : 90);
-  const rowPitch = (valveY - start) / Math.max(1, depth);
-  if (rowPitch < 23) return false;
-  const place = (n: ComponentNode, x: number, y: number, center?: number) => {
-    n.layout = { x: round(x), y: round(y), rotationDeg: n.rotationDeg ?? 0,
-      ...(n.sectionLabel && center !== undefined ? { sectionCenterMm: center } : {}) };
-  };
-  const worldX = (node: ComponentNode, port: string) => node.layout!.x + symbolPort(node, port).x;
-  for (const [i, column] of rows.entries()) {
-    const cx = 18 + span * (i + 0.5);
-    for (const [k, row] of column.entries()) {
-      const pitch = Math.min(54, (span - 8) / row.length);
-      const positions = row.map(n => {
-        const lower = adjacent(n).filter(l => level.get(l.node) === k - 1);
-        const upper = adjacent(n).filter(l => level.get(l.node) === k + 1);
-        // Orient unspecified in-line devices along the flow of the branch.
-        if (lower.length === 1 && upper.length === 1 && n.rotationDeg === undefined && !n.mirror &&
-            ['check_valve_spring', 'check_valve', 'throttle_valve', 'air_filter', 'flow_control_one_way'].includes(n.type)) {
-          const a = symbolPort(n, lower[0].port), b = symbolPort(n, upper[0].port);
-          const rotation = a.x < b.x ? 90 : a.x > b.x ? 270 : a.y < b.y ? 180 : 0;
-          if (rotation) n.rotationDeg = rotation;
-        }
-        const pilot = pilotTarget(n);
-        const axis = lower.length ? mean(lower.map(l => worldX(l.node, l.peerPort))) :
-          pilot ? cx + Math.sign(symbolPort(pilot.node, pilot.peerPort).x - size(pilot.node).w / 2) : cx;
-        const anchors = lower.length ? lower : upper;
-        const dx = anchors.length ? mean(anchors.map(l => symbolPort(n, l.port).x)) :
-          valve(n) ? symbolPort(n, '1').x : size(n).w / 2;
-        return { n, axis, dx };
-      }).sort((a, b) => a.axis - b.axis || byName(a.n, b.n));
-      // When ports fan out within a narrow valve body, spread devices symmetrically.
-      const spread = positions.some((p, j) => j > 0 &&
-        p.axis - p.dx < positions[j - 1].axis - positions[j - 1].dx + size(positions[j - 1].n).w + 13);
-      for (const [j, { n, axis, dx }] of positions.entries()) {
-        const x = (spread ? cx + (j - (row.length - 1) / 2) * pitch : axis) - dx;
-        const y = valveY - k * (valveY - start) / Math.max(1, column.length - 1) + (pilotTarget(n) ? 17 : 0);
-        if (x < cx - span / 2 - 2 || x + size(n).w > cx + span / 2 + 2) return false;
-        place(n, x, y, cx);
+
+  const isA3Tall = height >= 265;
+  const actuatorY = isA3Tall ? 48 : 38;
+  const band3Top = isA3Tall ? 80 : 66;
+  const valveY = isA3Tall ? 182 : buses.length > 0 ? 136 : 148;
+  const railSupY = isA3Tall ? 225 : Math.min(height - 34, valveY + 34);
+  const railExhY = isA3Tall ? 248 : Math.min(height - 16, railSupY + 20);
+
+  // Side-branch leaf accessories hanging off a junction below an actuator (e.g. PSW_2B1 on J_VAC_2)
+  const sidePeers = new Map<ComponentNode, ComponentNode>();
+  for (const group of groups) {
+    const gSet = new Set(group);
+    for (const n of group) {
+      if (!supplyAcc(n)) continue;
+      const nonTerm = adjacent(n).filter((l) => !terminal(l.node) && gSet.has(l.node));
+      if (nonTerm.length === 1 && nonTerm[0].node.type === 'pneumatic_junction') {
+        sidePeers.set(n, nonTerm[0].node);
       }
     }
   }
 
-  const railY = valveY + 41;
+  const level = new Map<ComponentNode, number>();
+  const rows = groups.map((group) => {
+    const queue = group.filter((n) => valve(n) && !pilotTarget(n));
+    if (queue.length === 0) queue.push(...group.filter(valve));
+    for (const n of queue) level.set(n, 0);
+    for (const n of queue) {
+      for (const { node } of adjacent(n)) {
+        if (supply(node) || terminal(node) || sidePeers.has(node) || level.has(node)) continue;
+        level.set(node, level.get(n)! + 1);
+        queue.push(node);
+      }
+    }
+
+    // Place side-branch leaf sensors at the exact same level as their host junction
+    for (const [acc, hostJ] of sidePeers.entries()) {
+      if (level.has(hostJ) && !level.has(acc)) {
+        level.set(acc, level.get(hostJ)!);
+      }
+    }
+
+    // Flatten multi-junction chains feeding leaf work nozzles so all nozzles align on one row
+    const groupLeafNozzles = group.filter(
+      (n) =>
+        (n.type === 'nozzle' || n.type === 'orifice') &&
+        adjacent(n).every((l) => l.node.type === 'pneumatic_junction' || terminal(l.node)),
+    );
+    if (groupLeafNozzles.length >= 2 && !group.some(actuator)) {
+      const topNozLvl = Math.max(...groupLeafNozzles.map((n) => level.get(n) ?? 1));
+      const jLvl = Math.max(1, topNozLvl - 1);
+      for (const n of group) {
+        if (n.type === 'pneumatic_junction') level.set(n, jLvl);
+      }
+      for (const n of groupLeafNozzles) level.set(n, topNozLvl);
+    }
+
+    // Keep all actuators at the top row of their branch
+    const maxLvl = Math.max(...group.map((n) => level.get(n) ?? 0));
+    for (const n of group) {
+      if (actuator(n)) level.set(n, maxLvl);
+    }
+
+    const byLvl = new Map<number, ComponentNode[]>();
+    for (const n of group) {
+      const lv = level.get(n) ?? 0;
+      const arr = byLvl.get(lv) ?? [];
+      arr.push(n);
+      byLvl.set(lv, arr);
+    }
+    const sortedLvls = Array.from(byLvl.keys()).sort((a, b) => a - b);
+    return sortedLvls.map((lv) => byLvl.get(lv)!);
+  });
+
+  // Allocate proportional column spans (equal when all fit comfortably)
+  const usableW = width - 36;
+  const colMinWidths = rows.map((col) => {
+    let maxRowW = 54;
+    for (const row of col) {
+      const sumW = row.reduce((s, n) => s + size(n).w, 0) + Math.max(0, row.length - 1) * 14 + 24;
+      maxRowW = Math.max(maxRowW, sumW);
+    }
+    return maxRowW;
+  });
+  const equalSpan = usableW / groups.length;
+  let colSpans: number[];
+  if (colMinWidths.every((w) => w <= equalSpan)) {
+    colSpans = groups.map(() => equalSpan);
+  } else {
+    const totalMin = colMinWidths.reduce((a, b) => a + b, 0);
+    if (totalMin > usableW) return false;
+    const extra = usableW - totalMin;
+    colSpans = colMinWidths.map((w) => w + extra / groups.length);
+  }
+
+  const place = (n: ComponentNode, x: number, y: number, center?: number) => {
+    n.layout = {
+      x: round(x),
+      y: round(y),
+      rotationDeg: n.rotationDeg ?? 0,
+      ...(n.sectionLabel && center !== undefined ? { sectionCenterMm: round(center) } : {}),
+    };
+  };
+  const worldX = (node: ComponentNode, port: string) => node.layout!.x + symbolPort(node, port).x;
+
+  let colLeft = 18;
+  for (const [i, column] of rows.entries()) {
+    const span = colSpans[i];
+    const cx = colLeft + span / 2;
+    const colRight = colLeft + span;
+
+    // Precompute vertical Band 2 / Band 3 / Band 4 Y coordinates for this column
+    const topIdx = column.length - 1;
+    const hasTopActuator = topIdx > 0 && column[topIdx].some(actuator);
+    const topRowH = Math.max(6, ...column[topIdx].map((n) => size(n).h));
+    const rowYByIdx = new Array<number>(column.length).fill(valveY);
+    rowYByIdx[0] = valveY;
+
+    if (column.length >= 2) {
+      if (hasTopActuator) {
+        rowYByIdx[topIdx] = actuatorY;
+      } else {
+        rowYByIdx[topIdx] = band3Top;
+      }
+      const midStart = 1;
+      const midEnd = hasTopActuator ? topIdx - 1 : topIdx;
+      const midIndices: number[] = [];
+      for (let k = midStart; k <= midEnd; k++) {
+        if (k !== topIdx || !hasTopActuator) midIndices.push(k);
+      }
+      if (hasTopActuator && midIndices.length > 0) {
+        const upperLimitY = actuatorY + topRowH;
+        const lowerLimitY = valveY;
+        const midHeights = midIndices.map((k) => Math.max(4, ...column[k].map((n) => size(n).h)));
+        const sumMidH = midHeights.reduce((a, b) => a + b, 0);
+        const gap = (lowerLimitY - upperLimitY - sumMidH) / (midIndices.length + 1);
+        if (gap < 7) return false;
+        let curBottom = lowerLimitY - gap;
+        for (let m = 0; m < midIndices.length; m++) {
+          const k = midIndices[m];
+          const h = midHeights[m];
+          rowYByIdx[k] = round(curBottom - h);
+          curBottom -= h + gap;
+        }
+      } else if (!hasTopActuator && topIdx >= 2) {
+        const upperLimitY = band3Top + topRowH;
+        const lowerLimitY = valveY;
+        const midSub = midIndices.filter((k) => k < topIdx);
+        const midHeights = midSub.map((k) => Math.max(4, ...column[k].map((n) => size(n).h)));
+        const sumMidH = midHeights.reduce((a, b) => a + b, 0);
+        const gap = (lowerLimitY - upperLimitY - sumMidH) / (midSub.length + 1);
+        if (gap < 7) return false;
+        let curBottom = lowerLimitY - gap;
+        for (let m = 0; m < midSub.length; m++) {
+          const k = midSub[m];
+          const h = midHeights[m];
+          rowYByIdx[k] = round(curBottom - h);
+          curBottom -= h + gap;
+        }
+      }
+    }
+
+    for (const [k, row] of column.entries()) {
+      const lowerSet = new Set(k > 0 ? column[k - 1] : []);
+      const upperSet = new Set(k + 1 < column.length ? column[k + 1] : []);
+      const maxItemW = Math.max(12, ...row.map((n) => size(n).w));
+      const pitch = Math.max(maxItemW + 11, Math.min(34, (span - 12) / Math.max(1, row.length)));
+
+      // Orient unspecified inline devices along vertical flow
+      for (const n of row) {
+        const lower = adjacent(n).filter((l) => lowerSet.has(l.node));
+        const upper = adjacent(n).filter((l) => upperSet.has(l.node));
+        if (
+          lower.length === 1 &&
+          upper.length === 1 &&
+          n.rotationDeg === undefined &&
+          !n.mirror &&
+          ['check_valve_spring', 'check_valve', 'throttle_valve', 'air_filter', 'flow_control_one_way'].includes(n.type)
+        ) {
+          const a = symbolPort(n, lower[0].port);
+          const b = symbolPort(n, upper[0].port);
+          const rotation = a.x < b.x ? 90 : a.x > b.x ? 270 : a.y < b.y ? 180 : 0;
+          if (rotation) n.rotationDeg = rotation;
+        }
+      }
+
+      const positions = row
+        .map((n) => {
+          const lower = adjacent(n).filter((l) => lowerSet.has(l.node));
+          const upper = adjacent(n).filter((l) => upperSet.has(l.node));
+          const pilot = pilotTarget(n);
+          let axis = cx;
+          if (sidePeers.has(n)) {
+            const hostJ = sidePeers.get(n)!;
+            const hostLower = adjacent(hostJ).filter((l) => lowerSet.has(l.node));
+            const hostAxis = hostLower.length ? mean(hostLower.map((l) => worldX(l.node, l.peerPort))) : cx;
+            axis = hostAxis + 16;
+          } else if (lower.length > 0) {
+            axis = mean(lower.map((l) => worldX(l.node, l.peerPort)));
+          } else if (pilot) {
+            axis = cx + Math.sign(symbolPort(pilot.node, pilot.peerPort).x - size(pilot.node).w / 2);
+          }
+
+          const anchors = lower.length > 0 ? lower : upper;
+          const dx =
+            anchors.length > 0
+              ? mean(anchors.map((l) => symbolPort(n, l.port).x))
+              : valve(n)
+                ? symbolPort(n, '1').x
+                : size(n).w / 2;
+          return { n, axis, dx };
+        })
+        .sort((a, b) => a.axis - b.axis || byName(a.n, b.n));
+
+      const spread = positions.some(
+        (p, j) => j > 0 && p.axis - p.dx < positions[j - 1].axis - positions[j - 1].dx + size(positions[j - 1].n).w + 10,
+      );
+
+      const placedXs = positions.map(({ n, axis, dx }, j) => {
+        const rawX = (spread ? cx + (j - (row.length - 1) / 2) * pitch : axis) - dx;
+        return Math.max(colLeft + 2, Math.min(colRight - size(n).w - 2, rawX));
+      });
+      // Enforce strictly non-overlapping horizontal clearance within the row
+      for (let j = 1; j < placedXs.length; j++) {
+        const minNext = placedXs[j - 1] + size(positions[j - 1].n).w + 10;
+        if (placedXs[j] < minNext) placedXs[j] = minNext;
+      }
+      const lastIdx = placedXs.length - 1;
+      if (lastIdx >= 0 && placedXs[lastIdx] + size(positions[lastIdx].n).w > colRight - 2) {
+        const overflow = placedXs[lastIdx] + size(positions[lastIdx].n).w - (colRight - 2);
+        for (let j = 0; j < placedXs.length; j++) placedXs[j] -= overflow;
+        for (let j = lastIdx - 1; j >= 0; j--) {
+          const maxCur = placedXs[j + 1] - size(positions[j].n).w - 10;
+          if (placedXs[j] > maxCur) placedXs[j] = maxCur;
+        }
+      }
+
+      const rowBaseY = rowYByIdx[k];
+      const hasSideAcc = row.some((n) => sidePeers.has(n));
+      const rowMidY = hasSideAcc ? rowBaseY + Math.max(4, ...row.map((n) => size(n).h)) / 2 : rowBaseY;
+
+      for (const [j, { n }] of positions.entries()) {
+        const x = placedXs[j];
+        let y = rowBaseY + (k === 0 && pilotTarget(n) ? 16 : 0);
+        if (hasSideAcc) {
+          if (sidePeers.has(n)) {
+            const p1 = adjacent(n).find((l) => l.node === sidePeers.get(n));
+            const py = p1 ? symbolPort(n, p1.port).y : size(n).h / 2;
+            y = rowMidY - py;
+          } else if (n.type === 'pneumatic_junction') {
+            y = rowMidY - size(n).h / 2;
+          }
+        }
+        if (x < colLeft - 2 || x + size(n).w > colRight + 2) return false;
+        place(n, x, y, cx);
+      }
+    }
+
+    colLeft = colRight;
+  }
+
+  // Band 5: Supply source + FRL anchored on left, supply junctions / manifolds full-width
   const service = services[0];
-  if (service) place(service, 28, railY + 3);
-  if (sources[0]) place(sources[0], service ? 12 : 22, railY + (service ? 24 : 19));
-  if (feeds[0]) place(feeds[0], width / 2 - 2, railY - 2);
-  const exhaust = (n: ComponentNode) => n.params.busRole === 'exhaust' ||
-    adjacent(n).some(l => valve(l.node) && ['3', '5'].includes(l.peerPort));
-  buses.sort((a,b) => Number(exhaust(a)) - Number(exhaust(b)));
-  for (const [i, bus] of buses.entries()) {
-    let end = width - 21;
-    const taps = adjacent(bus).map(l => {
-      const x = terminal(l.node) ? end : worldX(l.node, l.peerPort);
-      if (terminal(l.node)) end -= 13;
-      return { x, port: l.port };
-    }).sort((a, b) => a.x - b.x);
-    if (taps.length < 2 || taps.some((t, j) => j > 0 && t.x - taps[j - 1].x < 6)) return false;
-    const origin = round((taps[0].x + taps[taps.length - 1].x - size(bus).w) / 2);
-    place(bus, origin, railY + i * 24 - size(bus).h / 2);
-    bus.layout!.tapOffsetsMm = Object.fromEntries(taps.map(t => [t.port, round(t.x - origin)]));
+  if (service) {
+    const p2y = symbolPort(service, '2').y;
+    place(service, 22, railSupY - p2y);
   }
-  // Inline terminators have no separate symbol in FluidSIM. Give them stable IR positions.
-  for (const [i, n] of nodes.filter(terminal).entries()) {
-    if (adjacent(n).length !== 1) return false;
-    place(n, 78 + 14 * i, height - 28);
+  if (sources[0]) {
+    place(sources[0], service ? 8 : 16, service ? railSupY + 16 : railSupY + 8);
   }
-  for (const [i, n] of nodes.entries()) {
-    if (!n.layout || n.layout.x + size(n).w > width - 10 || n.layout.y + size(n).h > height - 15) return false;
-    for (const m of nodes.slice(i + 1)) {
-      if (!m.layout) return false;
-      if (n.layout.x < m.layout.x + size(m).w + 6 && m.layout.x < n.layout.x + size(n).w + 6 &&
-          n.layout.y < m.layout.y + size(m).h + 6 && m.layout.y < n.layout.y + size(n).h + 6) return false;
+
+  const minRailX = service ? 22 + size(service).w + 10 : sources[0] ? 16 + size(sources[0]).w + 10 : 18;
+  const maxRailX = width - 18;
+
+  // Supply accessories (e.g. PEW_0B1 on supply bus)
+  let accCursorX = minRailX;
+  for (const acc of supplyAccessories) {
+    const nbrFeed = adjacent(acc).find((l) => feeds.includes(l.node));
+    let targetX = accCursorX;
+    if (nbrFeed) {
+      const feedValveNbr = adjacent(nbrFeed.node).find((l) => l.node.layout && !supply(l.node));
+      if (feedValveNbr) targetX = Math.max(minRailX, worldX(feedValveNbr.node, feedValveNbr.peerPort) - size(acc).w - 14);
+    }
+    const ax = Math.max(minRailX, Math.min(maxRailX - size(acc).w, targetX));
+    place(acc, ax, railSupY + 14);
+    accCursorX = ax + size(acc).w + 12;
+  }
+
+  // Chained supply feed junctions (when no pneumatic_manifold exists, e.g. Testing Station)
+  if (feeds.length > 0) {
+    const orderedFeeds = feeds.map((f) => {
+      const targets = adjacent(f)
+        .filter((l) => l.node.layout && !backbone.has(l.node))
+        .map((l) => worldX(l.node, l.peerPort));
+      const desiredX = targets.length > 0 ? mean(targets) : minRailX + 10;
+      return { node: f, x: desiredX };
+    });
+    const nudged = nudgeMonotoneTaps(
+      orderedFeeds.map((f) => ({ x: f.x, port: f.node.id })),
+      minRailX,
+      maxRailX - 4,
+      10,
+    );
+    for (const item of nudged) {
+      const fNode = byId.get(item.port)!;
+      place(fNode, item.x - size(fNode).w / 2, railSupY - size(fNode).h / 2);
     }
   }
+
+  // Pneumatic manifolds (supply bus at y=225mm, exhaust bus at y=248mm)
+  const exhaust = (n: ComponentNode) =>
+    n.params.busRole === 'exhaust' ||
+    adjacent(n).some((l) => valve(l.node) && ['3', '5'].includes(l.peerPort));
+  buses.sort((a, b) => Number(exhaust(a)) - Number(exhaust(b)));
+
+  let supplyTapXs: number[] = [];
+  for (const [i, bus] of buses.entries()) {
+    const isExh = exhaust(bus);
+    const railY = isExh && (i > 0 || buses.length === 1) ? (i === 0 ? railSupY : railExhY) : railSupY;
+    const rawConns = adjacent(bus);
+    const nonTermXs = rawConns
+      .filter((l) => !terminal(l.node) && l.node.layout)
+      .map((l) => worldX(l.node, l.peerPort));
+    const minNonTermX = nonTermXs.length > 0 ? Math.min(...nonTermXs) : minRailX + 20;
+    const maxNonTermX = nonTermXs.length > 0 ? Math.max(...nonTermXs) : maxRailX - 20;
+
+    let leftTermX = Math.max(minRailX, minNonTermX - 10);
+    let rightTermX = Math.min(maxRailX, maxNonTermX + 10);
+
+    const taps = rawConns.map((l) => {
+      if (terminal(l.node)) {
+        if (l.node.type === 'exhaust_silencer' && leftTermX >= minRailX) {
+          const tx = leftTermX;
+          leftTermX -= 10;
+          return { x: tx, port: l.port };
+        }
+        const tx = rightTermX;
+        rightTermX -= 10;
+        return { x: tx, port: l.port };
+      }
+      let tx = l.node.layout ? worldX(l.node, l.peerPort) : minRailX;
+      // Keep exhaust drops >= 3.5mm away from supply manifold slices above
+      if (isExh && supplyTapXs.length > 0) {
+        const hit = supplyTapXs.find((sx) => Math.abs(sx - tx) < 3.5);
+        if (hit !== undefined) {
+          tx = tx <= hit ? hit - 4.0 : hit + 4.0;
+        }
+      }
+      return { x: tx, port: l.port };
+    });
+
+    if (taps.length < 2) return false;
+    const nudged = nudgeMonotoneTaps(taps, minRailX, maxRailX, 6.5);
+    if (nudged.some((t, j) => j > 0 && t.x - nudged[j - 1].x < 6.0)) return false;
+
+    if (!isExh) supplyTapXs = nudged.map((t) => t.x);
+
+    const origin = round((nudged[0].x + nudged[nudged.length - 1].x - size(bus).w) / 2);
+    place(bus, origin, railY - size(bus).h / 2);
+    bus.layout!.tapOffsetsMm = Object.fromEntries(nudged.map((t) => [t.port, round(t.x - origin)]));
+  }
+
+  // Inline terminators have no separate symbol in FluidSIM; give them stable non-overlapping IR coords
+  const termBaseY = isA3Tall ? Math.min(height - 20, railExhY + 18) : height - 18;
+  for (const [i, n] of nodes.filter(terminal).entries()) {
+    if (adjacent(n).length !== 1) return false;
+    place(n, Math.min(width - 20, 78 + 14 * i), termBaseY);
+  }
+
+  // Final strict bounds & pairwise clearance verification
+  for (const [i, n] of nodes.entries()) {
+    if (!n.layout || n.layout.x < 6 || n.layout.y < 14 || n.layout.x + size(n).w > width - 10 || n.layout.y + size(n).h > height - 10) {
+      return false;
+    }
+    for (const m of nodes.slice(i + 1)) {
+      if (!m.layout) return false;
+      if (
+        n.layout.x < m.layout.x + size(m).w + 6 &&
+        m.layout.x < n.layout.x + size(n).w + 6 &&
+        n.layout.y < m.layout.y + size(m).h + 6 &&
+        m.layout.y < n.layout.y + size(n).h + 6
+      ) {
+        return false;
+      }
+    }
+  }
+
   for (const [i, n] of nodes.entries()) Object.assign(doc.components[i], n);
   return true;
 }

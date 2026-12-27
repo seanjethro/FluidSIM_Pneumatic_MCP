@@ -27,6 +27,54 @@ import { validateCircuitStatic } from '../../simulator/validator';
 import { renderCircuitToSvg } from '../../workflows/svgRenderer';
 import { planLayout, requireCleanLayout, reviewDocument } from '../../workflows/layoutReview';
 
+function assertWritableRegularPathIfExists(absPath: string, displayPath: string): void {
+  if (!fs.existsSync(absPath)) return;
+  const st = fs.lstatSync(absPath);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new EngineeringError({
+      category: 'AccessDenied',
+      code: 'INVALID_PATH',
+      message: `Target "${displayPath}" is not a regular circuit file.`,
+      offendingIds: [displayPath],
+      suggestedFix: 'Choose a valid regular file path ending in .ct or .fsim.json.',
+    });
+  }
+}
+
+function assertDistinctNetEndpoints(net: CircuitNet, opLabel: string): void {
+  if (!net || typeof net !== 'object' || !net.id || !Array.isArray(net.endpoints)) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'PREFLIGHT_INVALID_NET_PORTS',
+      message: `${opLabel} requires a net object with id and endpoints[].`,
+      offendingIds: [],
+      suggestedFix: 'Pass net: { id, domain, endpoints: [{ componentId, port }, ...] }.',
+    });
+  }
+  const uniquePorts = new Set<string>();
+  for (const ep of net.endpoints) {
+    if (!ep || typeof ep.componentId !== 'string' || !ep.componentId.trim() || typeof ep.port !== 'string' || !ep.port.trim()) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'PREFLIGHT_INVALID_NET_PORTS',
+        message: `${opLabel} "${net.id}" contains an invalid endpoint reference.`,
+        offendingIds: [net.id],
+        suggestedFix: 'Provide valid { componentId, port } objects in net.endpoints.',
+      });
+    }
+    uniquePorts.add(`${ep.componentId}:${ep.port}`);
+  }
+  if (uniquePorts.size < 2) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'PREFLIGHT_INVALID_NET_PORTS',
+      message: `${opLabel} "${net.id}" requires at least 2 distinct port endpoints.`,
+      offendingIds: [net.id],
+      suggestedFix: 'Provide at least 2 distinct { componentId, port } endpoints on the net.',
+    });
+  }
+}
+
 function savePlan(ctx: McpToolContext, path: string, plan: ReturnType<typeof planLayout>, backup?: boolean) {
   requireCleanLayout(plan);
   const saved = saveCircuitWithPostcondition(ctx, path, plan.document, { backup });
@@ -55,39 +103,77 @@ function parseParamsBag(input?: {
 }): Record<string, number | string | boolean> {
   const result: Record<string, number | string | boolean> = {};
 
-  if (input?.params && typeof input.params === 'object' && !Array.isArray(input.params)) {
+  if (input?.params !== undefined) {
+    if (!input.params || typeof input.params !== 'object' || Array.isArray(input.params)) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'INVALID_PARAMS',
+        message: 'params must be a plain key/value object.',
+        offendingIds: [],
+        suggestedFix: 'Pass params as an object (e.g. {"strokeMm":100}) or use paramsJson/paramsList.',
+      });
+    }
     for (const [k, v] of Object.entries(input.params)) {
+      if (v === undefined) continue;
       if (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean') {
         result[k] = v;
+      } else {
+        throw new EngineeringError({
+          category: 'InvalidTopology',
+          code: 'INVALID_PARAMS',
+          message: `Parameter "${k}" must be a string, number, or boolean.`,
+          offendingIds: [k],
+          suggestedFix: `Set "${k}" to a primitive string, number, or boolean value.`,
+        });
       }
     }
   }
 
-  if (input?.paramsJson) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(input.paramsJson);
-    } catch (err) {
+  if (input?.paramsJson !== undefined) {
+    if (typeof input.paramsJson !== 'string') {
       throw new EngineeringError({
         category: 'InvalidTopology',
         code: 'INVALID_PARAMS_JSON',
-        message: `paramsJson is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+        message: 'paramsJson must be a JSON string.',
         offendingIds: [],
         suggestedFix: 'Pass a valid JSON object string, e.g. \'{"strokeMm":100,"normallyOpen":true}\'.',
       });
     }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new EngineeringError({
-        category: 'InvalidTopology',
-        code: 'INVALID_PARAMS_JSON',
-        message: 'paramsJson must decode to a JSON object.',
-        offendingIds: [],
-        suggestedFix: 'Pass a JSON object string such as \'{"openingPct":40}\'.',
-      });
-    }
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean') {
-        result[k] = v;
+    if (input.paramsJson.trim().length > 0) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(input.paramsJson);
+      } catch (err) {
+        throw new EngineeringError({
+          category: 'InvalidTopology',
+          code: 'INVALID_PARAMS_JSON',
+          message: `paramsJson is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+          offendingIds: [],
+          suggestedFix: 'Pass a valid JSON object string, e.g. \'{"strokeMm":100,"normallyOpen":true}\'.',
+        });
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new EngineeringError({
+          category: 'InvalidTopology',
+          code: 'INVALID_PARAMS_JSON',
+          message: 'paramsJson must decode to a JSON object.',
+          offendingIds: [],
+          suggestedFix: 'Pass a JSON object string such as \'{"openingPct":40}\'.',
+        });
+      }
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (v === undefined) continue;
+        if (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean') {
+          result[k] = v;
+        } else {
+          throw new EngineeringError({
+            category: 'InvalidTopology',
+            code: 'INVALID_PARAMS_JSON',
+            message: `paramsJson key "${k}" must have a string, number, or boolean value.`,
+            offendingIds: [k],
+            suggestedFix: `Set "${k}" in paramsJson to a primitive value.`,
+          });
+        }
       }
     }
   }
@@ -97,6 +183,15 @@ function parseParamsBag(input?: {
       if (entry.valueNumber !== undefined) result[entry.key] = entry.valueNumber;
       else if (entry.valueBoolean !== undefined) result[entry.key] = entry.valueBoolean;
       else if (entry.valueString !== undefined) result[entry.key] = entry.valueString;
+      else {
+        throw new EngineeringError({
+          category: 'InvalidTopology',
+          code: 'INVALID_PARAMS',
+          message: `paramsList entry "${entry.key}" is missing valueNumber, valueBoolean, or valueString.`,
+          offendingIds: [entry.key],
+          suggestedFix: `Provide one of valueNumber, valueBoolean, or valueString for "${entry.key}".`,
+        });
+      }
     }
   }
 
@@ -117,46 +212,90 @@ function parsePortTerminatorsBag(input?: {
   const result: Record<string, PortTerminatorType> = {};
   let hasAny = false;
 
-  if (Array.isArray(input?.portTerminators)) {
-    for (const entry of input.portTerminators) {
-      if (entry && typeof entry.port === 'string' && typeof entry.terminator === 'string') {
+  if (input?.portTerminators !== undefined) {
+    if (Array.isArray(input.portTerminators)) {
+      for (const entry of input.portTerminators) {
+        if (!entry || typeof entry.port !== 'string' || typeof entry.terminator !== 'string') {
+          throw new EngineeringError({
+            category: 'InvalidTopology',
+            code: 'INVALID_PORT_TERMINATORS',
+            message: 'portTerminators array entries must provide string "port" and "terminator".',
+            offendingIds: [],
+            suggestedFix: 'Pass entries as { port: "3", terminator: "exhaust_silencer" }.',
+          });
+        }
         result[entry.port] = normalizePortTerminatorValue(entry.terminator);
         hasAny = true;
       }
-    }
-  } else if (input?.portTerminators && typeof input.portTerminators === 'object') {
-    for (const [k, v] of Object.entries(input.portTerminators)) {
-      if (typeof v === 'string') {
+    } else if (input.portTerminators && typeof input.portTerminators === 'object') {
+      for (const [k, v] of Object.entries(input.portTerminators)) {
+        if (v === undefined) continue;
+        if (typeof v !== 'string') {
+          throw new EngineeringError({
+            category: 'InvalidTopology',
+            code: 'INVALID_PORT_TERMINATORS',
+            message: `portTerminators["${k}"] must be a string ("exhaust_silencer" | "blind_plug" | "none").`,
+            offendingIds: [k],
+            suggestedFix: 'Use string values "exhaust_silencer" or "blind_plug".',
+          });
+        }
         result[k] = normalizePortTerminatorValue(v);
         hasAny = true;
       }
+    } else {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'INVALID_PORT_TERMINATORS',
+        message: 'portTerminators must be an object map or an array of { port, terminator } entries.',
+        offendingIds: [],
+        suggestedFix: 'Pass portTerminators as {"3":"exhaust_silencer"} or [{ port:"3", terminator:"exhaust_silencer" }].',
+      });
     }
   }
 
-  if (input?.portTerminatorsJson) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(input.portTerminatorsJson);
-    } catch (err) {
+  if (input?.portTerminatorsJson !== undefined) {
+    if (typeof input.portTerminatorsJson !== 'string') {
       throw new EngineeringError({
         category: 'InvalidTopology',
         code: 'INVALID_PORT_TERMINATORS_JSON',
-        message: `portTerminatorsJson is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+        message: 'portTerminatorsJson must be a JSON string.',
         offendingIds: [],
         suggestedFix: 'Pass a valid JSON object string, e.g. \'{"3":"exhaust_silencer","5":"exhaust_silencer"}\'.',
       });
     }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new EngineeringError({
-        category: 'InvalidTopology',
-        code: 'INVALID_PORT_TERMINATORS_JSON',
-        message: 'portTerminatorsJson must decode to a JSON object.',
-        offendingIds: [],
-        suggestedFix: 'Pass a JSON object string mapping port names to exhaust_silencer/blind_plug/open.',
-      });
-    }
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof v === 'string') {
+    if (input.portTerminatorsJson.trim().length > 0) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(input.portTerminatorsJson);
+      } catch (err) {
+        throw new EngineeringError({
+          category: 'InvalidTopology',
+          code: 'INVALID_PORT_TERMINATORS_JSON',
+          message: `portTerminatorsJson is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+          offendingIds: [],
+          suggestedFix: 'Pass a valid JSON object string, e.g. \'{"3":"exhaust_silencer","5":"exhaust_silencer"}\'.',
+        });
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new EngineeringError({
+          category: 'InvalidTopology',
+          code: 'INVALID_PORT_TERMINATORS_JSON',
+          message: 'portTerminatorsJson must decode to a JSON object.',
+          offendingIds: [],
+          suggestedFix: 'Pass a JSON object string mapping port names to exhaust_silencer/blind_plug/none.',
+        });
+      }
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (v === undefined) continue;
+        if (typeof v !== 'string') {
+          throw new EngineeringError({
+            category: 'InvalidTopology',
+            code: 'INVALID_PORT_TERMINATORS_JSON',
+            message: `portTerminatorsJson["${k}"] must be a string.`,
+            offendingIds: [k],
+            suggestedFix: 'Map each port to "exhaust_silencer", "blind_plug", or "none".',
+          });
+        }
         result[k] = normalizePortTerminatorValue(v);
         hasAny = true;
       }
@@ -258,10 +397,28 @@ function normalizeComponentInput(raw: FlatComponentNodeInput): ComponentNode {
 }
 
 function normalizePatchOperations(rawOps: readonly FlatPatchOpInput[]): CircuitPatchOp[] {
+  if (!Array.isArray(rawOps) || rawOps.length === 0) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'PATCH_EMPTY_OPERATIONS',
+      message: 'circuit_apply_patch requires a non-empty operations array.',
+      offendingIds: [],
+      suggestedFix: 'Provide at least one operation in operations[].',
+    });
+  }
   return rawOps.map((raw, idx): CircuitPatchOp => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'PATCH_INVALID_OPERATION',
+        message: `Patch op[${idx}] must be an operation object.`,
+        offendingIds: [],
+        suggestedFix: 'Pass each operation as { op: "...", ... }.',
+      });
+    }
     switch (raw.op) {
       case 'add_component': {
-        if (!raw.component) {
+        if (!raw.component || typeof raw.component !== 'object' || Array.isArray(raw.component)) {
           throw new EngineeringError({
             category: 'InvalidTopology',
             code: 'PATCH_MISSING_FIELD',
@@ -276,11 +433,11 @@ function normalizePatchOperations(rawOps: readonly FlatPatchOpInput[]): CircuitP
         };
       }
       case 'update_component': {
-        if (!raw.id || !raw.patch) {
+        if (!raw.id || !raw.patch || typeof raw.patch !== 'object' || Array.isArray(raw.patch)) {
           throw new EngineeringError({
             category: 'InvalidTopology',
             code: 'PATCH_MISSING_FIELD',
-            message: `Patch op[${idx}] (update_component) requires "id" and "patch".`,
+            message: `Patch op[${idx}] (update_component) requires "id" and a "patch" object.`,
             offendingIds: raw.id ? [raw.id] : [],
             suggestedFix: 'Pass id and patch: { label?, rotationDeg?, mirror?, sectionLabel?, group?, paramsJson?, portTerminatorsJson? }.',
           });
@@ -399,7 +556,7 @@ function normalizePatchOperations(rawOps: readonly FlatPatchOpInput[]): CircuitP
           op: 'set_port_terminator',
           componentId: raw.componentId,
           port: raw.port,
-          terminator: raw.terminator,
+          terminator: normalizePortTerminatorValue(raw.terminator) as PortTerminatorType | 'none',
         };
       }
       case 'set_net': {
@@ -412,6 +569,7 @@ function normalizePatchOperations(rawOps: readonly FlatPatchOpInput[]): CircuitP
             suggestedFix: 'Pass net: { id, domain, endpoints: [{ componentId, port }, ...] }.',
           });
         }
+        assertDistinctNetEndpoints(raw.net, `Patch op[${idx}] (set_net)`);
         return {
           op: 'set_net',
           net: raw.net,
@@ -679,6 +837,7 @@ export function handleCircuitCreate(
 ) {
   ctx.guard.ensureRootExists({ createIfMissing: true });
   const abs = ctx.guard.resolveCircuitPath(args.path);
+  assertWritableRegularPathIfExists(abs, args.path);
   if (fs.existsSync(abs) && !args.overwrite) {
     throw new EngineeringError({
       category: 'AccessDenied',
@@ -688,9 +847,18 @@ export function handleCircuitCreate(
       suggestedFix: 'Pass overwrite=true or choose a new filename.',
     });
   }
+  if (args.title !== undefined && args.title.trim().length === 0) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'INVALID_TITLE',
+      message: 'title cannot be empty or whitespace-only.',
+      offendingIds: [],
+      suggestedFix: 'Omit title to use the template default, or provide a non-empty title.',
+    });
+  }
 
   const template = buildTemplateDocument(args.template ?? 'blank', {
-    title: args.title,
+    title: args.title?.trim(),
     sheetSize: args.sheetSize,
     sheetDomain: args.sheetDomain,
     allowExternalElectricalSheet: args.allowExternalElectricalSheet,
@@ -733,6 +901,7 @@ export function handleCircuitBuild(
 ) {
   ctx.guard.ensureRootExists({ createIfMissing: true });
   const abs = ctx.guard.resolveCircuitPath(args.path);
+  assertWritableRegularPathIfExists(abs, args.path);
   if (fs.existsSync(abs) && args.overwrite !== true) {
     throw new EngineeringError({
       category: 'AccessDenied',
@@ -742,9 +911,27 @@ export function handleCircuitBuild(
       suggestedFix: 'Pass overwrite=true or choose a new filename.',
     });
   }
+  if (typeof args.title !== 'string' || args.title.trim().length === 0) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'INVALID_TITLE',
+      message: 'circuit_build requires a non-empty title.',
+      offendingIds: [],
+      suggestedFix: 'Pass a non-empty schematic title.',
+    });
+  }
+  if (!Array.isArray(args.components) || args.components.length === 0) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'EMPTY_COMPONENTS',
+      message: 'circuit_build requires at least one component in components[].',
+      offendingIds: [],
+      suggestedFix: 'Pass one or more component objects in components[].',
+    });
+  }
 
   const baseDoc = buildTemplateDocument('blank', {
-    title: args.title,
+    title: args.title.trim(),
     sheetSize: args.sheetSize ?? 'DIN_A3_LANDSCAPE',
     sheetDomain: args.sheetDomain,
     allowExternalElectricalSheet: args.allowExternalElectricalSheet,
@@ -758,6 +945,15 @@ export function handleCircuitBuild(
     });
   }
   for (const conn of args.connections ?? []) {
+    if (!conn?.from || !conn?.to) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'INVALID_CONNECTION',
+        message: 'Each connection entry must include both "from" and "to" port references.',
+        offendingIds: [],
+        suggestedFix: 'Specify { from: { componentId, port }, to: { componentId, port } }.',
+      });
+    }
     ops.push({
       op: 'connect',
       ...(conn.id ? { id: conn.id } : {}),
@@ -766,6 +962,7 @@ export function handleCircuitBuild(
     });
   }
   for (const net of args.nets ?? []) {
+    assertDistinctNetEndpoints(net, 'circuit_build net');
     ops.push({
       op: 'set_net',
       net,
@@ -801,6 +998,7 @@ export function handleCircuitClone(
 ) {
   const { document, relativePath: sourceRel } = loadCircuitFromWorkspace(ctx, args.sourcePath);
   const dstAbs = ctx.guard.resolveCircuitPath(args.targetPath);
+  assertWritableRegularPathIfExists(dstAbs, args.targetPath);
   if (fs.existsSync(dstAbs) && !args.overwrite) {
     throw new EngineeringError({
       category: 'AccessDenied',
@@ -810,9 +1008,18 @@ export function handleCircuitClone(
       suggestedFix: 'Pass overwrite=true or choose a new destination filename.',
     });
   }
+  if (args.newTitle !== undefined && args.newTitle.trim().length === 0) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'INVALID_TITLE',
+      message: 'newTitle cannot be empty or whitespace-only.',
+      offendingIds: [],
+      suggestedFix: 'Omit newTitle to preserve the source title, or pass a non-empty title.',
+    });
+  }
   const cloned: CircuitDocument = structuredClone(document);
-  if (args.newTitle) {
-    cloned.metadata.title = args.newTitle;
+  if (args.newTitle !== undefined) {
+    cloned.metadata.title = args.newTitle.trim();
   }
   cloned.metadata.updatedAt = new Date().toISOString();
   const saved = saveCircuitWithPostcondition(ctx, args.targetPath, cloned);
@@ -911,6 +1118,7 @@ export function handleCircuitGenerateFromSpec(
 ) {
   ctx.guard.ensureRootExists({ createIfMissing: true });
   const abs = ctx.guard.resolveCircuitPath(args.path);
+  assertWritableRegularPathIfExists(abs, args.path);
   if (fs.existsSync(abs) && args.overwrite !== true) {
     throw new EngineeringError({
       category: 'AccessDenied',
@@ -920,9 +1128,18 @@ export function handleCircuitGenerateFromSpec(
       suggestedFix: 'Pass overwrite=true or choose a new filename.',
     });
   }
+  if (args.title !== undefined && args.title.trim().length === 0) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'INVALID_TITLE',
+      message: 'title cannot be empty or whitespace-only.',
+      offendingIds: [],
+      suggestedFix: 'Omit title to auto-generate one from the sequence, or pass a non-empty title.',
+    });
+  }
 
   const generated = generateCircuitFromSpec({
-    title: args.title,
+    title: args.title?.trim(),
     sheetSize: args.sheetSize,
     actuators: args.actuators,
     sequence: args.sequence,

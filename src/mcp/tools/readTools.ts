@@ -45,8 +45,19 @@ export function handleCircuitInspect(ctx: McpToolContext, args: { path: string }
     label: string;
     type: string;
     detent: boolean;
+    actuation?: string;
   }> = [];
   let electricalLoadCount = 0;
+
+  const electricalSolenoidLabels = new Set<string>();
+  for (const c of document.components) {
+    if (c.type === 'valve_solenoid' && c.label) {
+      electricalSolenoidLabels.add(c.label);
+    }
+  }
+  const isPneumaticOnlySheet =
+    document.metadata.sheetDomain === 'pneumatic-only' ||
+    document.metadata.allowExternalElectricalSheet === true;
 
   for (const c of document.components) {
     const def = getCatalogComponent(c.type);
@@ -85,18 +96,36 @@ export function handleCircuitInspect(ctx: McpToolContext, args: { path: string }
           ? `${c.rightActuation.type}${c.rightActuation.label ? `(${c.rightActuation.label})` : ''}`
           : undefined,
       });
-      if (
-        c.leftActuation?.type === 'pushbutton' ||
-        c.leftActuation?.type === 'detent' ||
-        c.rightActuation?.type === 'pushbutton' ||
-        c.rightActuation?.type === 'detent'
-      ) {
-        const isDetent = c.leftActuation?.type === 'detent' || c.rightActuation?.type === 'detent';
+      const seenInputKeys = new Set<string>();
+      for (const side of [c.leftActuation, c.rightActuation]) {
+        if (!side || side.type === 'none' || side.type === 'spring' || side.type === 'pneumatic_spring') {
+          continue;
+        }
+        const isManualButton = side.type === 'pushbutton' || side.type === 'detent';
+        const hasManualOverride = side.manualOverride === true;
+        const isDirectSolenoidInput =
+          side.type === 'solenoid' &&
+          (isPneumaticOnlySheet || !side.label || !electricalSolenoidLabels.has(side.label));
+
+        if (!isManualButton && !hasManualOverride && !isDirectSolenoidInput) {
+          continue;
+        }
+
+        const inputLabel = side.label ?? c.label ?? c.id;
+        const dedupeKey = `${c.id}::${inputLabel}`;
+        if (seenInputKeys.has(dedupeKey)) continue;
+        seenInputKeys.add(dedupeKey);
+
         detectedInputs.push({
           id: c.id,
-          label: c.label ?? c.leftActuation?.label ?? c.rightActuation?.label ?? c.id,
+          label: inputLabel,
           type: c.type,
-          detent: isDetent,
+          detent: side.type === 'detent',
+          ...(side.type !== 'pushbutton' && side.type !== 'detent'
+            ? {
+                actuation: side.manualOverride ? `${side.type}+manual_override` : side.type,
+              }
+            : {}),
         });
       }
     } else if (c.type === 'pushbutton_no' || c.type === 'pushbutton_nc') {

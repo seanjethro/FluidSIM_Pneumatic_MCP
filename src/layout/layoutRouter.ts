@@ -586,7 +586,8 @@ export function autoLayoutCircuit(
       }
 
       const itemGap = MIN_CLEARANCE_MM + (spaced ? 12 : 4);
-      const branchBudgetH = Math.max(85, targetSheetHeightMm - (backboneIds.size > 0 ? 86 : 42) - HEADER_SAFE_Y_MM);
+      const hasDualManifolds = pneuUnplaced.filter((c) => c.type === 'pneumatic_manifold').length >= 2;
+      const branchBudgetH = Math.max(85, targetSheetHeightMm - (backboneIds.size > 0 ? (hasDualManifolds ? 100 : 86) : 42) - HEADER_SAFE_Y_MM);
       const estRowCount = Math.max(1, sortedRanks.length);
       const estRowsH = sortedRanks.reduce((sum, r) => {
         const comps = rankOrder.get(r)!;
@@ -596,8 +597,8 @@ export function autoLayoutCircuit(
         MIN_CLEARANCE_MM + 1,
         Math.min(MIN_CLEARANCE_MM + (spaced ? 18 : 10), Math.floor((branchBudgetH - estRowsH) / Math.max(1, estRowCount - 1))),
       );
-      const hasHeading = group.some(c => c.sectionLabel);
-      let cursorY = HEADER_SAFE_Y_MM + (hasHeading ? 15 : 0);
+      const hasAnyHeading = branches.some((g) => g.some((c) => Boolean(c.sectionLabel)));
+      let cursorY = hasAnyHeading ? 48 : HEADER_SAFE_Y_MM;
 
       for (const r of sortedRanks) {
         const comps = rankOrder.get(r)!;
@@ -770,6 +771,7 @@ export function autoLayoutCircuit(
       let rowY = baseBusY;
       let cursorX = busStartX;
       let rowMaxH = 0;
+      let supplyManifoldTapXs: number[] = [];
 
       for (const comp of backboneDist) {
         const { w, h } = getRotatedDimensions(comp);
@@ -799,8 +801,86 @@ export function autoLayoutCircuit(
 
         if ((exhBus && cursorX > busStartX) || (cursorX > busStartX && cursorX + w > pneuMaxRightMm)) {
           cursorX = busStartX;
-          rowY = snap(rowY + Math.max(rowMaxH, 8) + MIN_CLEARANCE_MM + 6);
+          const stepY = TERMINATOR_TYPES.has(comp.type)
+            ? Math.min(targetSheetHeightMm - 28, rowY + Math.max(rowMaxH, 8) + MIN_CLEARANCE_MM)
+            : rowY + Math.max(rowMaxH, 8) + MIN_CLEARANCE_MM + 6;
+          rowY = snap(stepY);
           rowMaxH = 0;
+        }
+
+        if (comp.type === 'pneumatic_manifold') {
+          const rawTaps: Array<{ x: number; port: string; isTerm: boolean; isExhTerm: boolean }> = [];
+          for (const e of normalizedDoc.connections) {
+            const isFrom = e.from.componentId === comp.id;
+            const isTo = e.to.componentId === comp.id;
+            if (!isFrom && !isTo) continue;
+            const myPort = isFrom ? e.from.port : e.to.port;
+            const other = compById.get(isFrom ? e.to.componentId : e.from.componentId);
+            const otherPort = isFrom ? e.to.port : e.from.port;
+            if (!other) continue;
+            const isTerm = TERMINATOR_TYPES.has(other.type);
+            let tx = busStartX;
+            if (!isTerm && other.layout) {
+              tx = other.layout.x + getEffectivePortOffset(other, otherPort).x;
+            }
+            rawTaps.push({
+              x: tx,
+              port: myPort,
+              isTerm,
+              isExhTerm: other.type === 'exhaust_silencer',
+            });
+          }
+          if (rawTaps.length >= 2) {
+            const nonTermXs = rawTaps.filter((t) => !t.isTerm).map((t) => t.x);
+            const minNT = nonTermXs.length > 0 ? Math.min(...nonTermXs) : busStartX + 16;
+            const maxNT = nonTermXs.length > 0 ? Math.max(...nonTermXs) : pneuMaxRightMm - 24;
+            let leftT = Math.max(busStartX, minNT - 10);
+            let rightT = Math.min(pneuMaxRightMm - 8, maxNT + 10);
+            for (const t of rawTaps) {
+              if (t.isTerm) {
+                if (t.isExhTerm && leftT >= busStartX) {
+                  t.x = leftT;
+                  leftT -= 10;
+                } else {
+                  t.x = rightT;
+                  rightT -= 10;
+                }
+              } else if (exhBus && supplyManifoldTapXs.length > 0) {
+                const hit = supplyManifoldTapXs.find((sx) => Math.abs(sx - t.x) < 3.5);
+                if (hit !== undefined) t.x = t.x <= hit ? hit - 4.0 : hit + 4.0;
+              }
+            }
+            rawTaps.sort((a, b) => a.x - b.x || naturalCompare(a.port, b.port));
+            const minGap = 6.5;
+            const maxX = pneuMaxRightMm - 8;
+            for (let i = 0; i < rawTaps.length; i++) {
+              rawTaps[i].x = Math.max(busStartX, Math.min(maxX, rawTaps[i].x));
+              if (i > 0 && rawTaps[i].x < rawTaps[i - 1].x + minGap) {
+                rawTaps[i].x = rawTaps[i - 1].x + minGap;
+              }
+            }
+            if (rawTaps[rawTaps.length - 1].x > maxX) {
+              rawTaps[rawTaps.length - 1].x = maxX;
+              for (let i = rawTaps.length - 2; i >= 0; i--) {
+                if (rawTaps[i].x > rawTaps[i + 1].x - minGap) rawTaps[i].x = rawTaps[i + 1].x - minGap;
+              }
+            }
+            if (!exhBus) supplyManifoldTapXs = rawTaps.map((t) => t.x);
+            const originX = Number(((rawTaps[0].x + rawTaps[rawTaps.length - 1].x - w) / 2).toFixed(2));
+            comp.layout = {
+              x: originX,
+              y: snap(rowY),
+              rotationDeg: getEffectiveRotationDeg(comp),
+              tapOffsetsMm: Object.fromEntries(
+                rawTaps.map((t) => [t.port, Number((t.x - originX).toFixed(2))]),
+              ),
+            };
+            cursorX = snap(pneuMaxRightMm + MIN_CLEARANCE_MM);
+            rowMaxH = Math.max(rowMaxH, h);
+            maxPneuX = Math.max(maxPneuX, rawTaps[rawTaps.length - 1].x + 6);
+            backboneBottomY = Math.max(backboneBottomY, comp.layout.y + h);
+            continue;
+          }
         }
 
         let desiredX = cursorX;
@@ -1062,7 +1142,7 @@ export function autoLayoutCircuit(
   const wrapLimitX = hasElectricalComponents ? undefined : pneuMaxRightMm;
   resolveBoundingBoxOverlaps(components, wrapLimitX, hasElectricalComponents ? elecOriginX : undefined);
 
-  if (!incremental && !hasElectricalComponents && options?.strategy === 'aligned') {
+  if (!incremental && !hasElectricalComponents && (options?.strategy === 'aligned' || options?.strategy === undefined)) {
     alignBranches({ ...normalizedDoc, components }, targetSheetWidthMm, targetSheetHeightMm);
   }
 

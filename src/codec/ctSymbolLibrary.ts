@@ -6,15 +6,59 @@ import type { ComponentNode } from '../core/circuit';
 import {
   encodeSymPrimitivesToFluidSimLines,
   FS_UNIT_PER_MM,
+  mirrorToFlippedCode,
+  transformPoint,
+  type RectMm,
   type SymPrimitive,
 } from '../core/d4Transform';
 import { getFluidSim45Prototype } from '../registry/fluidsim45Registry';
+import { symbolRotation } from '../routing/schematicGeometry';
 import { buildValveSymPrimitives } from './ctValveCompiler';
 
 const VALVE_TYPES = new Set(['valve_2_2', 'valve_3_2', 'valve_4_2', 'valve_5_2', 'valve_5_3']);
 
 export function isDirectionalValveType(type: string): boolean {
   return VALVE_TYPES.has(type);
+}
+
+/**
+ * Returns the D4-transformed world bounding box (in mm) of the protruding piston rod
+ * outside the cylinder barrel so label placement avoids colliding with the rod.
+ */
+export function computePistonRodBoxMm(
+  comp: ComponentNode,
+  originX: number,
+  originY: number,
+): RectMm | undefined {
+  if (comp.type !== 'cylinder_double_acting' && comp.type !== 'cylinder_single_acting') {
+    return undefined;
+  }
+  const proto = getFluidSim45Prototype(comp.type);
+  const baseW = proto?.sizeMm.width ?? 18.67;
+  const baseH = proto?.sizeMm.height ?? 10.67;
+  const strokeRaw = Number(comp.params.strokeMm);
+  const stroke =
+    Number.isFinite(strokeRaw) && strokeRaw > 0
+      ? strokeRaw
+      : comp.type === 'cylinder_single_acting'
+        ? 50
+        : 100;
+  const initRaw = Number(comp.params.initialPositionMm ?? 0);
+  const fraction = Number.isFinite(initRaw) ? Math.max(0, Math.min(1, initRaw / stroke)) : 0;
+  const mid = baseH / 2;
+  const rot = symbolRotation(comp);
+  const flip = mirrorToFlippedCode(
+    comp.mirror ?? comp.layout?.mirror,
+    comp.flipped ?? comp.layout?.flipped,
+  );
+  const c1 = transformPoint(baseW, mid - 0.9, baseW, baseH, rot, flip);
+  const c2 = transformPoint(baseW + 4 + fraction * 8, mid + 0.9, baseW, baseH, rot, flip);
+  return {
+    x: originX + Math.min(c1.x, c2.x),
+    y: originY + Math.min(c1.y, c2.y),
+    width: Math.abs(c2.x - c1.x),
+    height: Math.abs(c2.y - c1.y),
+  };
 }
 
 export class CtSymbolAllocator {

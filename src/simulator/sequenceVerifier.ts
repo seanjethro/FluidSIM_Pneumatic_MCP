@@ -1,4 +1,5 @@
 import type { CircuitDocument } from '../core/circuit';
+import { EngineeringError } from '../core/errors';
 import type {
   SequenceAssertion,
   SequenceVerificationResult,
@@ -220,6 +221,45 @@ export function verifyCircuitSequence(
   doc: CircuitDocument,
   assertion: SequenceAssertion,
 ): SequenceVerificationResult {
+  if (!Array.isArray(assertion.expectedSequence) || assertion.expectedSequence.length === 0) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'EMPTY_EXPECTED_SEQUENCE',
+      message: 'expectedSequence must contain at least one expected motion or dwell step.',
+      offendingIds: [],
+      suggestedFix: 'Provide expectedSequence such as ["A+", "A-"].',
+    });
+  }
+  if (assertion.maxCycleMs !== undefined && (typeof assertion.maxCycleMs !== 'number' || !Number.isFinite(assertion.maxCycleMs) || assertion.maxCycleMs <= 0)) {
+    throw new EngineeringError({
+      category: 'InvalidTopology',
+      code: 'INVALID_SIM_OPTIONS',
+      message: 'maxCycleMs must be a positive finite number.',
+      offendingIds: [],
+      suggestedFix: 'Set maxCycleMs > 0 in milliseconds.',
+    });
+  }
+  if (assertion.eStopCheck) {
+    if (!assertion.eStopCheck.label || typeof assertion.eStopCheck.label !== 'string' || assertion.eStopCheck.label.trim().length === 0) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'INVALID_SIM_OPTIONS',
+        message: 'eStopCheck.label must be a non-empty string.',
+        offendingIds: [],
+        suggestedFix: 'Set eStopCheck.label (e.g. "ESTOP").',
+      });
+    }
+    if (typeof assertion.eStopCheck.triggerAtMs !== 'number' || !Number.isFinite(assertion.eStopCheck.triggerAtMs) || assertion.eStopCheck.triggerAtMs < 0) {
+      throw new EngineeringError({
+        category: 'InvalidTopology',
+        code: 'INVALID_SIM_OPTIONS',
+        message: 'eStopCheck.triggerAtMs must be a finite number >= 0.',
+        offendingIds: [],
+        suggestedFix: 'Set eStopCheck.triggerAtMs >= 0.',
+      });
+    }
+  }
+
   const durationMs = assertion.durationMs ?? 5000;
   const stepMs = assertion.stepMs ?? 10;
 

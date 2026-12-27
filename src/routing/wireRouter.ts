@@ -7,7 +7,7 @@
  * Performance & quality upgrades over v2:
  * - Precomputed 2D obstacle & port-halo bitmaps (O(1) per A* neighbor expansion)
  * - Spatial coordinate buckets for routed horizontal/vertical segments (O(1..k) crossing checks)
- * - Fast L-path / Z-channel pathfinder before falling back to A*
+ * - Fast L-path / deterministic Left-Edge Z-channel pathfinder before falling back to A*
  * - DIN_A4_PORTRAIT (210x297) & dynamically expanded sheet bounds support
  */
 
@@ -318,11 +318,18 @@ export function routeCtConnections(input: {
   // A hose can approach a port from outside the symbol, but must not run through
   // its own device. Keep an unowned interior for symbols with perimeter ports.
   const interiorOwners = new Set<number | string>();
-  const byOwner = new Map(obstacles.map(o => [o.ownerId, o]));
+  const byOwner = new Map(obstacles.map((o) => [o.ownerId, o]));
   for (const p of ports.values()) {
     const o = byOwner.get(p.parentId);
-    if (o && p.parentId !== undefined && !p.hidden &&
-        p.cx > o.x1 + 512 && p.cx < o.x2 - 512 && p.cy > o.y1 + 512 && p.cy < o.y2 - 512) {
+    if (
+      o &&
+      p.parentId !== undefined &&
+      !p.hidden &&
+      p.cx > o.x1 + 512 &&
+      p.cx < o.x2 - 512 &&
+      p.cy > o.y1 + 512 &&
+      p.cy < o.y2 - 512
+    ) {
       interiorOwners.add(p.parentId);
     }
   }
@@ -341,16 +348,20 @@ export function routeCtConnections(input: {
     ownerKey: o.ownerId !== undefined ? String(o.ownerId) : o.id !== undefined ? String(o.id) : '',
   }));
 
-  // 1. Collect mandatory port coords + obstacle halo tracks
+  // 1. Collect mandatory port coords + deterministic Left-Edge Z-channel tracks + obstacle halo tracks
   const PORT_STUB = 6144;
   const OBS_GAP = 5120;
   const PORT_HALO = 3600;
   const OVERLAP_GAP = 4608;
+  const CHANNEL_GAP = 6144;
 
   const mandatoryX: number[] = [];
   const mandatoryY: number[] = [];
   const candidateX: number[] = [bounds.minX, bounds.maxX];
   const candidateY: number[] = [bounds.minY, bounds.maxY];
+
+  const vBands = new Map<number, Array<{ id: string; start: number; end: number; ay: number; by: number }>>();
+  const hBands = new Map<number, Array<{ id: string; start: number; end: number; ax: number; bx: number }>>();
 
   for (const e of edges) {
     const pa = ports.get(e.fromPortId);
@@ -377,6 +388,72 @@ export function routeCtConnections(input: {
 
     candidateX.push(Math.round((ax + bx) / 2));
     candidateY.push(Math.round((ay + by) / 2));
+
+    if (!e.isManifoldBridge && Math.abs(ax - bx) > 2 && Math.abs(ay - by) > 2) {
+      const aVert = nA === 'N' || nA === 'S';
+      const bVert = nB === 'N' || nB === 'S';
+      const aHoriz = nA === 'E' || nA === 'W';
+      const bHoriz = nB === 'E' || nB === 'W';
+      if (aVert && bVert) {
+        const bandKey = Math.round(((ay + by) / 2) / 16384);
+        const list = vBands.get(bandKey) ?? [];
+        list.push({ id: e.key, start: Math.min(ax, bx), end: Math.max(ax, bx), ay, by });
+        vBands.set(bandKey, list);
+      } else if (aHoriz && bHoriz) {
+        const bandKey = Math.round(((ax + bx) / 2) / 16384);
+        const list = hBands.get(bandKey) ?? [];
+        list.push({ id: e.key, start: Math.min(ay, by), end: Math.max(ay, by), ax, bx });
+        hBands.set(bandKey, list);
+      }
+    }
+  }
+
+  const assignedYTrack = new Map<string, number>();
+  for (const items of vBands.values()) {
+    const laneById = allocateChannelTracks(
+      items.map((it) => ({ id: it.id, start: it.start, end: it.end })),
+      CHANNEL_GAP,
+    );
+    const maxLane = Math.max(0, ...laneById.values());
+    for (const it of items) {
+      const lane = laneById.get(it.id) ?? 0;
+      const midY = Math.round((it.ay + it.by) / 2);
+      const rawTrack = Math.round(midY + (lane - maxLane / 2) * CHANNEL_GAP);
+      const loY = Math.min(it.ay, it.by);
+      const hiY = Math.max(it.ay, it.by);
+      const clampedTrack =
+        hiY - loY >= 8192
+          ? Math.max(loY + 3072, Math.min(hiY - 3072, rawTrack))
+          : Math.max(bounds.minY, Math.min(bounds.maxY, rawTrack));
+      const yTrack = Math.max(bounds.minY, Math.min(bounds.maxY, clampedTrack));
+      assignedYTrack.set(it.id, yTrack);
+      candidateY.push(yTrack);
+      if (items.length <= 24) mandatoryY.push(yTrack);
+    }
+  }
+
+  const assignedXTrack = new Map<string, number>();
+  for (const items of hBands.values()) {
+    const laneById = allocateChannelTracks(
+      items.map((it) => ({ id: it.id, start: it.start, end: it.end })),
+      CHANNEL_GAP,
+    );
+    const maxLane = Math.max(0, ...laneById.values());
+    for (const it of items) {
+      const lane = laneById.get(it.id) ?? 0;
+      const midX = Math.round((it.ax + it.bx) / 2);
+      const rawTrack = Math.round(midX + (lane - maxLane / 2) * CHANNEL_GAP);
+      const loX = Math.min(it.ax, it.bx);
+      const hiX = Math.max(it.ax, it.bx);
+      const clampedTrack =
+        hiX - loX >= 8192
+          ? Math.max(loX + 3072, Math.min(hiX - 3072, rawTrack))
+          : Math.max(bounds.minX, Math.min(bounds.maxX, rawTrack));
+      const xTrack = Math.max(bounds.minX, Math.min(bounds.maxX, clampedTrack));
+      assignedXTrack.set(it.id, xTrack);
+      candidateX.push(xTrack);
+      if (items.length <= 24) mandatoryX.push(xTrack);
+    }
   }
 
   for (const obs of normalizedObs) {
@@ -390,8 +467,8 @@ export function routeCtConnections(input: {
     candidateY.push(bounds.minY + lane * 4096, bounds.maxY - lane * 4096);
   }
 
-  const xs = buildTrackCoords(mandatoryX, candidateX, bounds.minX, bounds.maxX, 260);
-  const ys = buildTrackCoords(mandatoryY, candidateY, bounds.minY, bounds.maxY, 260);
+  const xs = buildTrackCoords(mandatoryX, candidateX, bounds.minX, bounds.maxX, 340);
+  const ys = buildTrackCoords(mandatoryY, candidateY, bounds.minY, bounds.maxY, 340);
   const nx = xs.length;
   const ny = ys.length;
 
@@ -540,7 +617,7 @@ export function routeCtConnections(input: {
     }
   };
 
-  // Sort edges: manifold bridges & shortest Manhattan span first -> shortest wires take clean straight lanes
+  // Sort edges deterministically: manifold bridges & shortest Manhattan span first
   const orderedEdges = [...edges]
     .map((e, origIdx) => {
       const pa = ports.get(e.fromPortId);
@@ -551,7 +628,7 @@ export function routeCtConnections(input: {
     .sort((a, b) => {
       const br = (a.e.isManifoldBridge ? 0 : 1) - (b.e.isManifoldBridge ? 0 : 1);
       if (br !== 0) return br;
-      return a.dist - b.dist || a.origIdx - b.origIdx;
+      return a.dist - b.dist || a.e.key.localeCompare(b.e.key) || a.origIdx - b.origIdx;
     });
 
   // Reusable typed buffers for Dijkstra / A* (avoids allocations per edge)
@@ -729,21 +806,19 @@ export function routeCtConnections(input: {
           }
         }
       }
-      for (let d = 1; d <= 2; d++) {
-        if (iy - d >= 0 && ys[iy] - ys[iy - d] < OVERLAP_GAP) {
-          const adj = horizByYIdx.get(iy - d);
-          if (adj) {
-            for (const h of adj) {
-              if (Math.min(bx, h.maxX) > Math.max(ax, h.minX) && !sharesEndpoint(h)) cost += 80_000;
-            }
+      for (let d = 1; iy - d >= 0 && ys[iy] - ys[iy - d] < OVERLAP_GAP; d++) {
+        const adj = horizByYIdx.get(iy - d);
+        if (adj) {
+          for (const h of adj) {
+            if (Math.min(bx, h.maxX) > Math.max(ax, h.minX) && !sharesEndpoint(h)) cost += 80_000;
           }
         }
-        if (iy + d < ny && ys[iy + d] - ys[iy] < OVERLAP_GAP) {
-          const adj = horizByYIdx.get(iy + d);
-          if (adj) {
-            for (const h of adj) {
-              if (Math.min(bx, h.maxX) > Math.max(ax, h.minX) && !sharesEndpoint(h)) cost += 80_000;
-            }
+      }
+      for (let d = 1; iy + d < ny && ys[iy + d] - ys[iy] < OVERLAP_GAP; d++) {
+        const adj = horizByYIdx.get(iy + d);
+        if (adj) {
+          for (const h of adj) {
+            if (Math.min(bx, h.maxX) > Math.max(ax, h.minX) && !sharesEndpoint(h)) cost += 80_000;
           }
         }
       }
@@ -771,21 +846,19 @@ export function routeCtConnections(input: {
           }
         }
       }
-      for (let d = 1; d <= 2; d++) {
-        if (ix - d >= 0 && xs[ix] - xs[ix - d] < OVERLAP_GAP) {
-          const adj = vertByXIdx.get(ix - d);
-          if (adj) {
-            for (const v of adj) {
-              if (Math.min(by, v.maxY) > Math.max(ay, v.minY) && !sharesEndpoint(v)) cost += 80_000;
-            }
+      for (let d = 1; ix - d >= 0 && xs[ix] - xs[ix - d] < OVERLAP_GAP; d++) {
+        const adj = vertByXIdx.get(ix - d);
+        if (adj) {
+          for (const v of adj) {
+            if (Math.min(by, v.maxY) > Math.max(ay, v.minY) && !sharesEndpoint(v)) cost += 80_000;
           }
         }
-        if (ix + d < nx && xs[ix + d] - xs[ix] < OVERLAP_GAP) {
-          const adj = vertByXIdx.get(ix + d);
-          if (adj) {
-            for (const v of adj) {
-              if (Math.min(by, v.maxY) > Math.max(ay, v.minY) && !sharesEndpoint(v)) cost += 80_000;
-            }
+      }
+      for (let d = 1; ix + d < nx && xs[ix + d] - xs[ix] < OVERLAP_GAP; d++) {
+        const adj = vertByXIdx.get(ix + d);
+        if (adj) {
+          for (const v of adj) {
+            if (Math.min(by, v.maxY) > Math.max(ay, v.minY) && !sharesEndpoint(v)) cost += 80_000;
           }
         }
       }
@@ -800,7 +873,7 @@ export function routeCtConnections(input: {
       return cost;
     };
 
-    // Fast path: check straight / 1-bend L paths if zero obstacle, zero port, zero crossing, zero overlap
+    // Fast path: (P1) straight 0-bend shot, (P2) deterministic Left-Edge Z-channel / natural L-bend
     const checkOrthogonalZeroCost = (ix0: number, iy0: number, ix1: number, iy1: number, directTap = false): boolean => {
       if (ix0 === ix1) {
         const lo = Math.min(iy0, iy1);
@@ -824,34 +897,90 @@ export function routeCtConnections(input: {
     };
 
     let fastPath: RawPoint[] | null = null;
+    const isRailTap = Boolean(pA.railTap || pB.railTap);
     if (sIx === tIx || sIy === tIy) {
-      if (checkOrthogonalZeroCost(sIx, sIy, tIx, tIy, pA.railTap || pB.railTap)) {
+      if (checkOrthogonalZeroCost(sIx, sIy, tIx, tIy, isRailTap)) {
         fastPath = [{ x: sx, y: sy }, { x: tx, y: ty }];
       }
     } else {
       const preferHorizFirst = pA.exitNormal === 'E' || pA.exitNormal === 'W';
       const tryHV = (): RawPoint[] | null =>
-        checkOrthogonalZeroCost(sIx, sIy, tIx, sIy) && checkOrthogonalZeroCost(tIx, sIy, tIx, tIy)
+        checkOrthogonalZeroCost(sIx, sIy, tIx, sIy) && checkOrthogonalZeroCost(tIx, sIy, tIx, tIy, isRailTap)
           ? [{ x: sx, y: sy }, { x: tx, y: sy }, { x: tx, y: ty }]
           : null;
       const tryVH = (): RawPoint[] | null =>
-        checkOrthogonalZeroCost(sIx, sIy, sIx, tIy) && checkOrthogonalZeroCost(sIx, tIy, tIx, tIy)
+        checkOrthogonalZeroCost(sIx, sIy, sIx, tIy, isRailTap) && checkOrthogonalZeroCost(sIx, tIy, tIx, tIy)
           ? [{ x: sx, y: sy }, { x: sx, y: ty }, { x: tx, y: ty }]
           : null;
-      // Facing ports should leave both symbols normally, with the jog midway in the gap.
-      const mx = xIdxMap.get(Math.round((sx + tx) / 2));
-      const my = yIdxMap.get(Math.round((sy + ty) / 2));
-      if (my !== undefined && Math.abs(sy - ty) >= 2 * PORT_STUB &&
-          pA.exitNormal === (sy < ty ? 'S' : 'N') && pB.exitNormal === (sy < ty ? 'N' : 'S') &&
-          checkOrthogonalZeroCost(sIx, sIy, sIx, my) && checkOrthogonalZeroCost(sIx, my, tIx, my) &&
-          checkOrthogonalZeroCost(tIx, my, tIx, tIy)) {
-        fastPath = [{ x: sx, y: sy }, { x: sx, y: ys[my] }, { x: tx, y: ys[my] }, { x: tx, y: ty }];
-      } else if (mx !== undefined && Math.abs(sx - tx) >= 2 * PORT_STUB &&
-          pA.exitNormal === (sx < tx ? 'E' : 'W') && pB.exitNormal === (sx < tx ? 'W' : 'E') &&
-          checkOrthogonalZeroCost(sIx, sIy, mx, sIy) && checkOrthogonalZeroCost(mx, sIy, mx, tIy) &&
-          checkOrthogonalZeroCost(mx, tIy, tIx, tIy)) {
-        fastPath = [{ x: sx, y: sy }, { x: xs[mx], y: sy }, { x: xs[mx], y: ty }, { x: tx, y: ty }];
+
+      const aVert = pA.exitNormal === 'N' || pA.exitNormal === 'S';
+      const bVert = pB.exitNormal === 'N' || pB.exitNormal === 'S';
+      const aHoriz = pA.exitNormal === 'E' || pA.exitNormal === 'W';
+      const bHoriz = pB.exitNormal === 'E' || pB.exitNormal === 'W';
+
+      // (P2a) Orthogonal 90-deg port pair: natural 1-bend L-path respects both exit normals
+      if ((aVert && bHoriz) || (aHoriz && bVert)) {
+        fastPath = aVert ? tryVH() : tryHV();
       }
+
+      // (P2b) Vertical Z-channel using deterministic Left-Edge track
+      if (!fastPath && aVert && bVert && Math.abs(sy - ty) >= 6144) {
+        const yTarget = assignedYTrack.get(e.key) ?? Math.round((sy + ty) / 2);
+        const loIy = Math.min(sIy, tIy) + 1;
+        const hiIy = Math.max(sIy, tIy) - 1;
+        const yCandIndices: number[] = [];
+        const assignedIy = yIdxMap.get(yTarget);
+        if (assignedIy !== undefined && assignedIy >= loIy && assignedIy <= hiIy) {
+          yCandIndices.push(assignedIy);
+        }
+        const midIyList: number[] = [];
+        for (let k = loIy; k <= hiIy; k++) {
+          if (k !== assignedIy) midIyList.push(k);
+        }
+        midIyList.sort((a, b) => Math.abs(ys[a] - yTarget) - Math.abs(ys[b] - yTarget) || a - b);
+        yCandIndices.push(...midIyList.slice(0, 8));
+
+        for (const my of yCandIndices) {
+          if (
+            checkOrthogonalZeroCost(sIx, sIy, sIx, my, isRailTap) &&
+            checkOrthogonalZeroCost(sIx, my, tIx, my) &&
+            checkOrthogonalZeroCost(tIx, my, tIx, tIy, isRailTap)
+          ) {
+            fastPath = [{ x: sx, y: sy }, { x: sx, y: ys[my] }, { x: tx, y: ys[my] }, { x: tx, y: ty }];
+            break;
+          }
+        }
+      }
+
+      // (P2c) Horizontal Z-channel using deterministic Left-Edge track
+      if (!fastPath && aHoriz && bHoriz && Math.abs(sx - tx) >= 6144) {
+        const xTarget = assignedXTrack.get(e.key) ?? Math.round((sx + tx) / 2);
+        const loIx = Math.min(sIx, tIx) + 1;
+        const hiIx = Math.max(sIx, tIx) - 1;
+        const xCandIndices: number[] = [];
+        const assignedIx = xIdxMap.get(xTarget);
+        if (assignedIx !== undefined && assignedIx >= loIx && assignedIx <= hiIx) {
+          xCandIndices.push(assignedIx);
+        }
+        const midIxList: number[] = [];
+        for (let k = loIx; k <= hiIx; k++) {
+          if (k !== assignedIx) midIxList.push(k);
+        }
+        midIxList.sort((a, b) => Math.abs(xs[a] - xTarget) - Math.abs(xs[b] - xTarget) || a - b);
+        xCandIndices.push(...midIxList.slice(0, 8));
+
+        for (const mx of xCandIndices) {
+          if (
+            checkOrthogonalZeroCost(sIx, sIy, mx, sIy) &&
+            checkOrthogonalZeroCost(mx, sIy, mx, tIy) &&
+            checkOrthogonalZeroCost(mx, tIy, tIx, tIy)
+          ) {
+            fastPath = [{ x: sx, y: sy }, { x: xs[mx], y: sy }, { x: xs[mx], y: ty }, { x: tx, y: ty }];
+            break;
+          }
+        }
+      }
+
       fastPath ??= preferHorizFirst ? tryHV() ?? tryVH() : tryVH() ?? tryHV();
     }
 
@@ -1011,8 +1140,10 @@ export function routeDocumentConnectionsMm(doc: CircuitDocument): Map<string, Po
   // A single-port cap or silencer is drawn directly on its host. Routing it as a
   // separate device forces real hoses around invisible obstacles.
   const degree = new Map<string, number>();
-  for (const e of doc.connections) for (const p of [e.from, e.to]) {
-    degree.set(p.componentId, (degree.get(p.componentId) ?? 0) + 1);
+  for (const e of doc.connections) {
+    for (const p of [e.from, e.to]) {
+      degree.set(p.componentId, (degree.get(p.componentId) ?? 0) + 1);
+    }
   }
   for (const comp of doc.components) {
     if (!comp.layout) continue;
@@ -1031,14 +1162,16 @@ export function routeDocumentConnectionsMm(doc: CircuitDocument): Map<string, Po
     const oy = comp.layout.y;
 
     const taps = comp.type === 'pneumatic_manifold' ? comp.layout.tapOffsetsMm : undefined;
-    if (!taps) obstacles.push({
-      ownerId: comp.id,
-      id: comp.id,
-      x1: mmToRaw(ox),
-      y1: mmToRaw(oy),
-      x2: mmToRaw(ox + boxW),
-      y2: mmToRaw(oy + boxH),
-    });
+    if (!taps) {
+      obstacles.push({
+        ownerId: comp.id,
+        id: comp.id,
+        x1: mmToRaw(ox),
+        y1: mmToRaw(oy),
+        x2: mmToRaw(ox + boxW),
+        y2: mmToRaw(oy + boxH),
+      });
+    }
 
     for (const g of proto?.gates ?? []) {
       if (!g.portName) continue;
