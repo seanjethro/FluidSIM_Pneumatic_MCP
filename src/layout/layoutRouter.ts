@@ -22,6 +22,8 @@ import {
 import { normalizeCircuitTopology } from '../ir/lowerTopology';
 import { getCatalogComponent, getFluidSim45Prototype } from '../registry/fluidsim45Registry';
 import { routeDocumentConnectionsMm } from '../routing/wireRouter';
+import { symbolPort, symbolRotation } from '../routing/schematicGeometry';
+import { alignBranches } from './alignBranches';
 
 const GRID_MM = 5;
 const MIN_CLEARANCE_MM = 9;
@@ -64,8 +66,7 @@ export function getBaseDimensionsMm(comp: ComponentNode): { w: number; h: number
 
 export function getRotatedDimensions(comp: ComponentNode): { w: number; h: number } {
   const base = getBaseDimensionsMm(comp);
-  const { rotationDeg, flipped } = getEffectiveOrientation(comp);
-  return transformBox(base.w, base.h, rotationDeg, flipped);
+  return transformBox(base.w, base.h, symbolRotation(comp), getEffectiveOrientation(comp).flipped);
 }
 
 export function getVisualPaddingRightMm(comp: ComponentNode): number {
@@ -84,12 +85,7 @@ export function rotatePortOffset(
 }
 
 export function getEffectivePortOffset(comp: ComponentNode, portName: string): { x: number; y: number } {
-  const proto = getFluidSim45Prototype(comp.type);
-  const base = getBaseDimensionsMm(comp);
-  const gate = proto?.gates.find((g) => g.portName === portName);
-  const local = gate?.offsetMm ?? { x: base.w / 2, y: base.h / 2 };
-  const { rotationDeg, flipped } = getEffectiveOrientation(comp);
-  return transformPoint(local.x, local.y, base.w, base.h, rotationDeg, flipped);
+  return symbolPort(comp, portName);
 }
 
 const BACKBONE_TYPES = new Set(['air_source', 'air_service_unit', 'pneumatic_manifold']);
@@ -174,9 +170,10 @@ function semanticBaseRank(
 
 export function autoLayoutCircuit(
   rawDoc: CircuitDocument,
-  options?: { incremental?: boolean; skipRouting?: boolean },
+  options?: { incremental?: boolean; skipRouting?: boolean; strategy?: 'layered' | 'aligned' | 'spaced' },
 ): CircuitDocument {
   const incremental = options?.incremental ?? false;
+  const spaced = options?.strategy === 'spaced';
   const skipRouting = options?.skipRouting ?? false;
 
   const { document: normalizedDoc } = normalizeCircuitTopology(rawDoc, {
@@ -194,7 +191,8 @@ export function autoLayoutCircuit(
       ...c,
       rotationDeg: orient.rotationDeg !== 0 ? orient.rotationDeg : c.rotationDeg,
       flipped: orient.flipped !== 0 ? orient.flipped : c.flipped,
-      layout: c.layout ? { ...c.layout, rotationDeg: orient.rotationDeg } : undefined,
+      // A full redraw must not depend on stale coordinates from a previous run.
+      layout: incremental && c.layout ? { ...c.layout, rotationDeg: orient.rotationDeg } : undefined,
     };
   });
 
@@ -324,13 +322,13 @@ export function autoLayoutCircuit(
         propagated = false;
         for (let i = ungrouped.length - 1; i >= 0; i--) {
           const c = ungrouped[i];
-          if (c.type !== 'pneumatic_junction' && !TERMINATOR_TYPES.has(c.type)) continue;
           const counts = new Map<string, number>();
           for (const nid of neighborIds.get(c.id) ?? []) {
             const ng = assignedGroup.get(nid);
             if (ng) counts.set(ng, (counts.get(ng) ?? 0) + 1);
           }
           if (counts.size > 0) {
+            if (counts.size > 1 && c.type !== 'pneumatic_junction' && !TERMINATOR_TYPES.has(c.type)) continue;
             const bestGroup = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
             const arr = grouped.get(bestGroup) ?? [];
             arr.push(c);
@@ -480,7 +478,7 @@ export function autoLayoutCircuit(
     }
 
     const usableSpanMm = Math.max(120, pneuMaxRightMm - MARGIN_X_MM);
-    const colGapMm = branches.length > 1 ? 16 : 0;
+    const colGapMm = branches.length > 1 ? (spaced ? 24 : 16) : 0;
     const availableForColsMm = Math.max(80, usableSpanMm - colGapMm * Math.max(0, branches.length - 1));
 
     const branchWeights = branches.map((group) => {
@@ -587,7 +585,7 @@ export function autoLayoutCircuit(
         }
       }
 
-      const itemGap = MIN_CLEARANCE_MM + 4;
+      const itemGap = MIN_CLEARANCE_MM + (spaced ? 12 : 4);
       const branchBudgetH = Math.max(85, targetSheetHeightMm - (backboneIds.size > 0 ? 86 : 42) - HEADER_SAFE_Y_MM);
       const estRowCount = Math.max(1, sortedRanks.length);
       const estRowsH = sortedRanks.reduce((sum, r) => {
@@ -596,9 +594,10 @@ export function autoLayoutCircuit(
       }, 0);
       const rowGap = Math.max(
         MIN_CLEARANCE_MM + 1,
-        Math.min(MIN_CLEARANCE_MM + 10, Math.floor((branchBudgetH - estRowsH) / Math.max(1, estRowCount - 1))),
+        Math.min(MIN_CLEARANCE_MM + (spaced ? 18 : 10), Math.floor((branchBudgetH - estRowsH) / Math.max(1, estRowCount - 1))),
       );
-      let cursorY = HEADER_SAFE_Y_MM;
+      const hasHeading = group.some(c => c.sectionLabel);
+      let cursorY = HEADER_SAFE_Y_MM + (hasHeading ? 15 : 0);
 
       for (const r of sortedRanks) {
         const comps = rankOrder.get(r)!;
@@ -671,6 +670,7 @@ export function autoLayoutCircuit(
               x: placedX,
               y: snap(cursorY),
               rotationDeg: rot,
+              ...(comp.sectionLabel ? {sectionCenterMm: colLeft + colSpan / 2} : {}),
             };
             minAllowedX = placedX + fullW + itemGap;
             fallbackCursorX = minAllowedX;
@@ -960,7 +960,7 @@ export function autoLayoutCircuit(
       maxLogicStack = Math.max(maxLogicStack, logicCount);
     }
 
-    const minSafeColPitch = snap(Math.max(25, maxRungCompW + MIN_CLEARANCE_MM + GRID_MM));
+    const minSafeColPitch = snap(Math.max(spaced ? 40 : 25, maxRungCompW + MIN_CLEARANCE_MM + GRID_MM));
     const availW = Math.max(120, Math.max(maxPrintableRightMm, elecOriginX + Math.min(rungCount, 12) * minSafeColPitch) - elecOriginX);
     const maxRungsPerRow = rungCount > 14 ? Math.max(8, Math.floor(availW / minSafeColPitch)) : rungCount;
     const colPitch = Math.max(
@@ -971,7 +971,7 @@ export function autoLayoutCircuit(
     const rail24Y = snap(elecLayerY[10]);
     const bus24Y = snap(rail24Y + 20);
     const topLogicY = snap(bus24Y + 20);
-    const safeStepY = 25;
+    const safeStepY = spaced ? 30 : 25;
     const rowSpanY = Math.max(115, Math.max(1, maxLogicStack) * safeStepY + 55);
     const firstLoadY = Math.max(snap(elecLayerY[13]), snap(topLogicY + Math.max(1, maxLogicStack) * safeStepY + 10));
 
@@ -1061,6 +1061,10 @@ export function autoLayoutCircuit(
   }
   const wrapLimitX = hasElectricalComponents ? undefined : pneuMaxRightMm;
   resolveBoundingBoxOverlaps(components, wrapLimitX, hasElectricalComponents ? elecOriginX : undefined);
+
+  if (!incremental && !hasElectricalComponents && options?.strategy === 'aligned') {
+    alignBranches({ ...normalizedDoc, components }, targetSheetWidthMm, targetSheetHeightMm);
+  }
 
   // Recompute sheet bounds after overlap resolution
   let maxRightMm = targetSheetWidthMm;

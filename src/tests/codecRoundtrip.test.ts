@@ -357,14 +357,39 @@ test('generated native .ct files emit distinct catalog-offset port coordinates a
   );
 
   // Verify PConnection/EConnection blocks emit orthogonal FluidSIM 4.5 L <x1> <y1> <x2> <y2> segments
-  // (in FluidSIM's native ±5120 port-relative coordinates, horizontal means |y1-y2| === 10240, vertical means |x1-x2| === 10240)
+  // The end point uses the opposite port corner. Equal raw coordinates are not sufficient.
   const lSegments = lines.filter((l) => /^\s*L\s+-?\d+\s+-?\d+\s+-?\d+\s+-?\d+/.test(l));
   assert.ok(lSegments.length > 0, 'Expected orthogonal L polyline segments in generated native .ct');
   for (const seg of lSegments) {
     const [, x1s, y1s, x2s, y2s] = seg.trim().split(/\s+/);
-    const dx = Math.abs(Number(x1s) - Number(x2s));
-    const dy = Math.abs(Number(y1s) - Number(y2s));
-    assert.ok(dx === 10240 || dy === 10240 || x1s === x2s || y1s === y2s, `Non-orthogonal native .ct wire segment: ${seg}`);
+    const dx = Number(x1s) - Number(x2s);
+    const dy = Number(y1s) - Number(y2s);
+    assert.ok(dx === 10240 || dy === 10240, 'Non-orthogonal native .ct wire segment: ' + seg);
+  }
+});
+
+test('FluidSIM object delimiter is present before links and checked independently of the parser', () => {
+  const marker = '0 0 0 # 0 0 0 0 0 0';
+  const doc = generateCircuitFromSpec({
+    title: 'Native delimiter', actuators: [{ label: 'A', strokeMm: 80 }],
+    sequence: ['A+', 'A-'], controlMethod: 'direct',
+  });
+  const generated = decodeCtContainer(serializeCircuitDocument(doc, { targetPath: 'boundary.ct' }));
+  const fixtures = REQUIRED_GOLDEN_FIXTURES.map(name =>
+    decodeCtContainer(fs.readFileSync(path.resolve('fixtures', 'golden', name))));
+  for (const { ctBody } of [...fixtures, generated]) {
+    const lines = ctBody.split(/\r?\n/);
+    const i = lines.indexOf(marker);
+    assert.ok(i > 0);
+    assert.equal(lines.lastIndexOf(marker), i);
+    assert.match(lines[i + 1], /^(?:gate\d+ #|CON |line )/);
+  }
+  const body = generated.ctBody;
+  const missing = body.replace(marker + '\n', '');
+  for (const invalid of [missing, missing + '\n' + marker, body + '\n' + marker]) {
+    const report = verifyCtVisualLayoutInvariants(invalid, generated.trailerText);
+    assert.equal(report.ok, false);
+    assert.ok(report.formatErrors.some(s => s.includes('object table terminator')));
   }
 });
 

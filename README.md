@@ -10,6 +10,10 @@
 - **Closed-Loop Verification & Coupled Physics Simulator:** Static pneumatic/electrical validator (`validator.ts`) and decomposed coupled solver (`pneumatic/*`, `electricalSolver.ts`, `simulator.ts`, `sequenceVerifier.ts`) supporting `air_motor`, nodal throttle conductance, trapped check-valve pressures, `PEW` pressure switches, `5/3` exhaust centers, `WAIT:` dwell timing verification, simultaneous motion checks, IEC labels (`-1A1`, `CYL_A`), and strict E-stop safety verification.
 - **Hardened Boundaries & Transactional Safety:** `read-only` vs `authoring` access modes, `overwrite: false` defaults on mutating tools, multi-level ancestor realpath/symlink/ADS/reserved-name workspace jail, atomic writes with unconditional rollback on roundtrip/F6/F9 failures, safe HTTP defaults (`127.0.0.1` + `read-only`, mandatory `--auth-token` for non-loopback authoring, `Host`/`Origin` DNS-rebinding protection, path-redacted `/health`, rate limits), and `SECURITY.md`.
 
+## Drawing quality for AI agents
+
+Use the [agent playbook](SKILL.md) when building or editing a circuit. The server sends the same workflow during MCP initialization. It compares layouts in memory, checks the serialized drawing in the requested format, and rejects hard collisions before saving generated files. Read `layoutReview` separately from simulation results. Use `circuit_auto_layout` with `dryRun: true` to compare an existing file with alternatives without modifying it.
+
 ## CLI Usage
 
 ```bash

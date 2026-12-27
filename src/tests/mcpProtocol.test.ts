@@ -61,6 +61,7 @@ test('end-to-end stdio MCP server exercises full autonomous agent loop, lifecycl
 
   try {
     await client.connect(transport);
+    assert.match(client.getInstructions() ?? '', /layoutReview/);
 
     // 1. Verify all 20 MCP tools are registered AND 100% Gemini/OpenAPI 3.0 schema compliant
     const listed = await client.listTools();
@@ -682,12 +683,20 @@ test('Phase 4 & H3 hardening: single-acting K_HOLD latch across dwell, dryRun pr
     });
     assert.equal(builtRes.ok, true, JSON.stringify(builtRes));
     assert.equal(builtRes.data?.postconditionPassed, true, JSON.stringify(builtRes));
+    assert.ok(builtRes.data?.layoutReview);
+    const original = fs.readFileSync(path.join(workspace, 'v2_build_demo.ct'));
+    const preview = await callJsonTool(client, 'circuit_auto_layout', { path: 'v2_build_demo.ct', dryRun: true });
+    assert.equal(preview.ok, true);
+    assert.equal(preview.data?.dryRun, true);
+    assert.ok(Array.isArray(preview.data?.layoutComparison));
+    assert.deepEqual(fs.readFileSync(path.join(workspace, 'v2_build_demo.ct')), original);
 
     const svgRes = await callJsonTool(client, 'circuit_render_svg', {
       path: 'v2_build_demo.ct',
       includeSvg: true,
     });
     assert.equal(svgRes.ok, true, JSON.stringify(svgRes));
+    assert.deepEqual(svgRes.data?.layoutReview, builtRes.data?.layoutReview);
     assert.equal(typeof svgRes.data?.svg, 'string');
     assert.ok((svgRes.data?.svg as string).includes('<svg'));
     const svgDiag = svgRes.data?.diagnostics as { componentOverlaps: number; outOfBoundsCount: number; f9SolverOk: boolean };

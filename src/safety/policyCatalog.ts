@@ -80,7 +80,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: false,
     requiresAuthoring: false,
     defaultMaxPayloadBytes: 131_072,
-    description: 'Render headless ISO 1219 SVG schematic preview and quantitative visual/F9 layout diagnostics.',
+    description: 'Inspect the saved schematic, its layoutReview and named problem lines. Use includeSvg=false for counts or true for visual review before delivery.',
   },
 
   // Group C: Headless Authoring & Refactoring
@@ -106,7 +106,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: true,
     requiresAuthoring: true,
     defaultMaxPayloadBytes: 32_768,
-    description: 'One-call Semantic IR v3 circuit builder with named nets, inline port terminators, D4 orientation, auto-layout, F9 verification, and SVG quality score.',
+    description: 'Build by topology. Use one group per branch, one short sectionLabel per group, named nets and portTerminators. Compares layouts before saving. Inspect layoutReview and circuit_render_svg before delivery.',
   },
   circuit_clone: {
     name: 'circuit_clone',
@@ -154,7 +154,7 @@ export const TOOL_POLICIES: Readonly<Record<string, ToolPolicy>> = {
     mutatesDisk: true,
     requiresAuthoring: true,
     defaultMaxPayloadBytes: 16_384,
-    description: 'Re-compute clean ISO 1219 pneumatic layers and 24V/0V ladder orthogonal routing.',
+    description: 'Compare the existing drawing with automatic layouts. dryRun=true previews layoutComparison without writing. Resolves hard collisions first, then reduces crossings, detours, bends and length.',
   },
 
   // Group D: Verification & Headless Simulation

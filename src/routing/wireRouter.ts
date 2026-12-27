@@ -15,9 +15,9 @@ import type { CircuitDocument, Point2D } from '../core/circuit';
 import {
   FS_UNIT_PER_MM,
   mirrorToFlippedCode,
-  normalizeRotationDeg,
-  transformPoint,
+  transformNormal,
 } from '../core/d4Transform';
+import { symbolPort, symbolRotation } from './schematicGeometry';
 import { getFluidSim45Prototype } from '../registry/fluidsim45Registry';
 
 export interface RawPoint {
@@ -42,6 +42,7 @@ export interface CtRoutingPort {
   cx: number;
   cy: number;
   hidden?: boolean;
+  railTap?: boolean;
   exitNormal?: 'N' | 'S' | 'E' | 'W';
 }
 
@@ -296,7 +297,7 @@ export function routeCtConnections(input: {
   ports: ReadonlyMap<number | string, CtRoutingPort>;
   edges: readonly CtRoutingEdge[];
 }): Map<string, RawPoint[]> {
-  const { bounds, obstacles, ports, edges } = input;
+  const { bounds, ports, edges } = input;
   const result = new Map<string, RawPoint[]>();
   if (edges.length === 0) return result;
 
@@ -313,6 +314,25 @@ export function routeCtConnections(input: {
     });
   }
 
+  const obstacles = [...input.obstacles];
+  // A hose can approach a port from outside the symbol, but must not run through
+  // its own device. Keep an unowned interior for symbols with perimeter ports.
+  const interiorOwners = new Set<number | string>();
+  const byOwner = new Map(obstacles.map(o => [o.ownerId, o]));
+  for (const p of ports.values()) {
+    const o = byOwner.get(p.parentId);
+    if (o && p.parentId !== undefined && !p.hidden &&
+        p.cx > o.x1 + 512 && p.cx < o.x2 - 512 && p.cy > o.y1 + 512 && p.cy < o.y2 - 512) {
+      interiorOwners.add(p.parentId);
+    }
+  }
+  for (const o of [...obstacles]) {
+    if (o.ownerId === undefined || interiorOwners.has(o.ownerId)) continue;
+    const inset = 1536;
+    if (o.x2 - o.x1 > 2 * inset && o.y2 - o.y1 > 2 * inset) {
+      obstacles.push({ x1: o.x1 + inset, x2: o.x2 - inset, y1: o.y1 + inset, y2: o.y2 - inset });
+    }
+  }
   const normalizedObs = obstacles.map((o) => ({
     x1: Math.min(o.x1, o.x2),
     y1: Math.min(o.y1, o.y2),
@@ -781,13 +801,13 @@ export function routeCtConnections(input: {
     };
 
     // Fast path: check straight / 1-bend L paths if zero obstacle, zero port, zero crossing, zero overlap
-    const checkOrthogonalZeroCost = (ix0: number, iy0: number, ix1: number, iy1: number): boolean => {
+    const checkOrthogonalZeroCost = (ix0: number, iy0: number, ix1: number, iy1: number, directTap = false): boolean => {
       if (ix0 === ix1) {
         const lo = Math.min(iy0, iy1);
         const hi = Math.max(iy0, iy1);
         for (let k = lo; k < hi; k++) {
           if (!vEdgeStepClean(ix0, k) || vStepCrossOverlapCost(ix0, k) > 1000) return false;
-          if (k > lo && crossAtNodeCost(ix0, k, false, true) > 1000) return false;
+          if (!directTap && k > lo && crossAtNodeCost(ix0, k, false, true) > 1000) return false;
         }
         return true;
       }
@@ -805,7 +825,7 @@ export function routeCtConnections(input: {
 
     let fastPath: RawPoint[] | null = null;
     if (sIx === tIx || sIy === tIy) {
-      if (checkOrthogonalZeroCost(sIx, sIy, tIx, tIy)) {
+      if (checkOrthogonalZeroCost(sIx, sIy, tIx, tIy, pA.railTap || pB.railTap)) {
         fastPath = [{ x: sx, y: sy }, { x: tx, y: ty }];
       }
     } else {
@@ -818,7 +838,21 @@ export function routeCtConnections(input: {
         checkOrthogonalZeroCost(sIx, sIy, sIx, tIy) && checkOrthogonalZeroCost(sIx, tIy, tIx, tIy)
           ? [{ x: sx, y: sy }, { x: sx, y: ty }, { x: tx, y: ty }]
           : null;
-      fastPath = preferHorizFirst ? tryHV() ?? tryVH() : tryVH() ?? tryHV();
+      // Facing ports should leave both symbols normally, with the jog midway in the gap.
+      const mx = xIdxMap.get(Math.round((sx + tx) / 2));
+      const my = yIdxMap.get(Math.round((sy + ty) / 2));
+      if (my !== undefined && Math.abs(sy - ty) >= 2 * PORT_STUB &&
+          pA.exitNormal === (sy < ty ? 'S' : 'N') && pB.exitNormal === (sy < ty ? 'N' : 'S') &&
+          checkOrthogonalZeroCost(sIx, sIy, sIx, my) && checkOrthogonalZeroCost(sIx, my, tIx, my) &&
+          checkOrthogonalZeroCost(tIx, my, tIx, tIy)) {
+        fastPath = [{ x: sx, y: sy }, { x: sx, y: ys[my] }, { x: tx, y: ys[my] }, { x: tx, y: ty }];
+      } else if (mx !== undefined && Math.abs(sx - tx) >= 2 * PORT_STUB &&
+          pA.exitNormal === (sx < tx ? 'E' : 'W') && pB.exitNormal === (sx < tx ? 'W' : 'E') &&
+          checkOrthogonalZeroCost(sIx, sIy, mx, sIy) && checkOrthogonalZeroCost(mx, sIy, mx, tIy) &&
+          checkOrthogonalZeroCost(mx, tIy, tIx, tIy)) {
+        fastPath = [{ x: sx, y: sy }, { x: xs[mx], y: sy }, { x: xs[mx], y: ty }, { x: tx, y: ty }];
+      }
+      fastPath ??= preferHorizFirst ? tryHV() ?? tryVH() : tryVH() ?? tryHV();
     }
 
     if (fastPath) {
@@ -974,12 +1008,19 @@ export function routeDocumentConnectionsMm(doc: CircuitDocument): Map<string, Po
   const obstacles: CtRoutingObstacle[] = [];
   const ports = new Map<string, CtRoutingPort>();
 
+  // A single-port cap or silencer is drawn directly on its host. Routing it as a
+  // separate device forces real hoses around invisible obstacles.
+  const degree = new Map<string, number>();
+  for (const e of doc.connections) for (const p of [e.from, e.to]) {
+    degree.set(p.componentId, (degree.get(p.componentId) ?? 0) + 1);
+  }
   for (const comp of doc.components) {
     if (!comp.layout) continue;
+    if ((comp.type === 'blind_plug' || comp.type === 'exhaust_silencer') && degree.get(comp.id) === 1) continue;
     const proto = getFluidSim45Prototype(comp.type);
     const baseW = proto?.sizeMm.width ?? 20;
     const baseH = proto?.sizeMm.height ?? 12;
-    const rot = normalizeRotationDeg(comp.rotationDeg ?? comp.layout.rotationDeg);
+    const rot = symbolRotation(comp);
     const flip = mirrorToFlippedCode(
       comp.mirror ?? comp.layout.mirror,
       comp.flipped ?? comp.layout.flipped,
@@ -989,7 +1030,8 @@ export function routeDocumentConnectionsMm(doc: CircuitDocument): Map<string, Po
     const ox = comp.layout.x;
     const oy = comp.layout.y;
 
-    obstacles.push({
+    const taps = comp.type === 'pneumatic_manifold' ? comp.layout.tapOffsetsMm : undefined;
+    if (!taps) obstacles.push({
       ownerId: comp.id,
       id: comp.id,
       x1: mmToRaw(ox),
@@ -1000,12 +1042,14 @@ export function routeDocumentConnectionsMm(doc: CircuitDocument): Map<string, Po
 
     for (const g of proto?.gates ?? []) {
       if (!g.portName) continue;
-      const tPos = transformPoint(g.offsetMm.x, g.offsetMm.y, baseW, baseH, rot, flip);
+      if (taps && !Object.hasOwn(taps, g.portName)) continue;
+      const tPos = symbolPort(comp, g.portName);
       ports.set(`${comp.id}::${g.portName}`, {
         parentId: comp.id,
         cx: mmToRaw(ox + tPos.x),
         cy: mmToRaw(oy + tPos.y),
-        exitNormal: g.normal,
+        exitNormal: transformNormal(g.normal, rot, flip),
+        railTap: !!taps,
       });
     }
   }

@@ -248,6 +248,19 @@ export function buildActiveFlowLinks(
     }
   }
 
+  // Venturi vacuum suction nozzles (PAV1): built-in exhaust port 3 always vents nozzle supply 1->3
+  // (prevents trapping positive supply pressure behind a closed 2/2 NC valve) and vents 1v->3 when supply is off.
+  for (const vac of topology.vacuums) {
+    if (vac.type !== 'vacuum_suction_nozzle') continue;
+    const exhKey = pKey(vac.id, '3');
+    atmosphericVents.add(exhKey);
+    links.push({ a: pKey(vac.id, '1'), b: exhKey, g: G_COMPONENT, dir: 'a_to_b' });
+    const minSup = typeof vac.params.minSupplyBar === 'number' ? vac.params.minSupplyBar : 3.0;
+    if (prevPortP(pKey(vac.id, '1')) < minSup) {
+      links.push({ a: pKey(vac.id, '1v'), b: exhKey, g: G_COMPONENT, dir: 'a_to_b' });
+    }
+  }
+
   return { links, regulatedCaps, atmosphericVents };
 }
 
@@ -411,10 +424,14 @@ export function solvePneumaticNetwork(
 
     finalCanSupply = canSupply;
 
-    // Save solved pressures as trapped baseline for the next tick (unless vented)
+    // Save solved pressures as trapped baseline for the next tick (unless vented or open vacuum cup)
+    const openCupPorts = new Set<string>();
+    for (const v of topology.vacuums) {
+      if (v.type === 'vacuum_sucker') openCupPorts.add(pKey(v.id, '1v'));
+    }
     for (const nk of allNodeKeys) {
       const p = portPressures.get(nk) ?? 0;
-      if (canExhaust.has(nk)) {
+      if (canExhaust.has(nk) || openCupPorts.has(nk)) {
         state.trappedPressures[nk] = 0;
       } else if (canSupply.has(nk) && p > 0.01) {
         state.trappedPressures[nk] = p;

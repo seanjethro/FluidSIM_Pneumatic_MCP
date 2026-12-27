@@ -19,14 +19,11 @@ export function isDirectionalValveType(type: string): boolean {
 
 export class CtSymbolAllocator {
   private readonly blocks: string[] = [];
-  private readonly keyToIndex = new Map<string, number>();
 
   registerLines(lines: readonly string[]): number {
     const body = lines.join('\n');
-    const existing = this.keyToIndex.get(body);
-    if (existing !== undefined) return existing;
+    // Native FluidSIM binds a primitive list to an individual instance.
     const idx = this.blocks.length;
-    this.keyToIndex.set(body, idx);
     this.blocks.push(`SYM ${idx}\n${body}`);
     return idx;
   }

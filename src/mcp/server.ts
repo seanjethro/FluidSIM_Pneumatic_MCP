@@ -204,6 +204,14 @@ export function createFluidsimMcpServer(options: CreateServerOptions): {
   const server = new McpServer({
     name: SERVER_NAME,
     version: SERVER_VERSION,
+  }, {
+    instructions: [
+      'Plan by function. Use catalog_search for exact ports. Give each actuator branch one stable group, one short sectionLabel and distinct device and signal tags.',
+      'Use named nets for shared connections and inline portTerminators. Leave coordinates and optional rotations to the layout engine unless the design specifies them.',
+      'Read layoutReview on every generated or edited file. A valid simulation alone does not establish drawing quality.',
+      'For blocked drawings, correct the named defects and retry. Preview existing files with circuit_auto_layout(dryRun=true) before applying a redraw.',
+      'For review, inspect the listed crossings and long routes in circuit_render_svg. Preserve topology and port identities. Validate and simulate the saved file before delivery.',
+    ].join(' '),
   });
 
   const executeTool = <TArgs, TData>(

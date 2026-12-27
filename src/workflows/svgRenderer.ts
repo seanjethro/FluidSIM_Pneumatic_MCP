@@ -11,9 +11,7 @@
 import type { CircuitDocument, ComponentNode, ConnectionEdge, FluidSimFlippedCode } from '../core/circuit';
 import {
   mirrorToFlippedCode,
-  normalizeRotationDeg,
   transformBox,
-  transformPoint,
   transformSymPrimitivesMm,
   type RectMm,
   type RotationDeg,
@@ -31,13 +29,18 @@ import {
   type WireSegmentMm,
 } from '../routing/labelPlacer';
 import { routeDocumentConnectionsMm } from '../routing/wireRouter';
+import { symbolPort, symbolRotation } from '../routing/schematicGeometry';
 import { isDirectionalValveType } from '../codec/ctSymbolLibrary';
 import { buildValveSymPrimitives } from '../codec/ctValveCompiler';
+import { readNativeDrawing } from './nativeDrawing';
 
 export interface SvgLayoutDiagnostics {
   componentOverlaps: number;
   wireThroughComponent: number;
   wireCrossings: number;
+  wireOverlaps: number;
+  diagonalSegments: number;
+  detours: number;
   labelOverlaps: number;
   labelWireHits: number;
   outOfBoundsCount: number;
@@ -74,7 +77,7 @@ function clampFinite(value: unknown, min: number, max: number, fallback: number)
 
 function getOrientation(comp: ComponentNode): { rot: RotationDeg; flipped: FluidSimFlippedCode } {
   return {
-    rot: normalizeRotationDeg(comp.rotationDeg ?? comp.layout?.rotationDeg),
+    rot: symbolRotation(comp),
     flipped: mirrorToFlippedCode(comp.mirror ?? comp.layout?.mirror, comp.flipped ?? comp.layout?.flipped),
   };
 }
@@ -95,11 +98,18 @@ function getSymbolGeometryMm(comp: ComponentNode): {
       primitives: buildValveSymPrimitives(comp),
     };
   }
-  return {
-    baseW: proto.sizeMm.width,
-    baseH: proto.sizeMm.height,
-    primitives: proto.symPrimitives,
-  };
+  const primitives = [...proto.symPrimitives];
+  if (comp.type === 'cylinder_double_acting' || comp.type === 'cylinder_single_acting') {
+    const fraction = clampFinite(Number(comp.params.initialPositionMm ?? 0) /
+      Math.max(1, Number(comp.params.strokeMm ?? 100)), 0, 1, 0);
+    const piston = 3 + (proto.sizeMm.width - 6) * fraction;
+    const mid = proto.sizeMm.height / 2;
+    primitives.push(
+      { kind: 'rect', x1: piston - 0.45, x2: piston + 0.45, y1: 1, y2: 2 * mid - 1, fill: true },
+      { kind: 'rect', x1: piston, x2: proto.sizeMm.width + 4 + fraction * 8, y1: mid - 0.7, y2: mid + 0.7 },
+    );
+  }
+  return { baseW: proto.sizeMm.width, baseH: proto.sizeMm.height, primitives };
 }
 
 function computeComponentPortWorldMm(
@@ -108,18 +118,19 @@ function computeComponentPortWorldMm(
   originX: number,
   originY: number,
 ): { x: number; y: number } {
-  const proto = getFluidSim45Prototype(comp.type);
-  const { rot, flipped } = getOrientation(comp);
-  const baseW = proto?.sizeMm.width ?? 20;
-  const baseH = proto?.sizeMm.height ?? 12;
-  const gate = proto?.gates.find((g) => g.portName === portName);
-  const localX = gate ? gate.offsetMm.x : baseW / 2;
-  const localY = gate ? gate.offsetMm.y : baseH / 2;
-  const t = transformPoint(localX, localY, baseW, baseH, rot, flipped);
+  const t = symbolPort(comp, portName);
   return {
     x: Number((originX + t.x).toFixed(2)),
     y: Number((originY + t.y).toFixed(2)),
   };
+}
+
+function segmentsOverlap(a: WireSegmentMm, b: WireSegmentMm): boolean {
+  const span = (a1: number, a2: number, b1: number, b2: number) =>
+    Math.min(Math.max(a1, a2), Math.max(b1, b2)) - Math.max(Math.min(a1, a2), Math.min(b1, b2));
+  const same = (x: number, y: number) => Math.abs(x - y) < 0.05;
+  return (same(a.x1, a.x2) && same(b.x1, b.x2) && same(a.x1, b.x1) && span(a.y1,a.y2,b.y1,b.y2) > 0.4) ||
+    (same(a.y1, a.y2) && same(b.y1, b.y2) && same(a.y1, b.y1) && span(a.x1,a.x2,b.x1,b.x2) > 0.4);
 }
 
 function segmentsProperlyCross(a: WireSegmentMm, b: WireSegmentMm): boolean {
@@ -183,6 +194,7 @@ export function renderCircuitToSvg(
   options?: { scalePxPerMm?: number; showGrid?: boolean },
 ): RenderSvgResult {
   const { document: doc } = normalizeCircuitTopology(rawDoc);
+  const native = readNativeDrawing(rawDoc);
   const scale = clampFinite(options?.scalePxPerMm, 0.5, 20, 3.0);
   const sheetW = clampFinite(doc.metadata.sheetWidthMm, 40, 2000, 297);
   const sheetH = clampFinite(doc.metadata.sheetHeightMm, 40, 2000, 210);
@@ -228,7 +240,7 @@ export function renderCircuitToSvg(
   }
   const collapsedCompIds = new Set<string>();
   const collapsedEdgeIds = new Set<string>();
-  const embeddedTerminators: Array<{ hostId: string; hostPort: string; kind: 'EX3' | 'PLUG' }> = [];
+  const embeddedTerminators: Array<{ id: string; hostId: string; hostPort: string; kind: 'EX3' | 'PLUG' }> = [];
 
   for (const c of doc.components) {
     if (c.type !== 'exhaust_silencer' && c.type !== 'blind_plug') continue;
@@ -240,6 +252,7 @@ export function renderCircuitToSvg(
     collapsedCompIds.add(c.id);
     collapsedEdgeIds.add(edge.id);
     embeddedTerminators.push({
+      id: c.id,
       hostId,
       hostPort,
       kind: c.type === 'blind_plug' ? 'PLUG' : 'EX3',
@@ -268,7 +281,13 @@ export function renderCircuitToSvg(
       comp.type === 'swivel_drive' ||
       comp.type === 'air_motor';
     const isValve = isDirectionalValveType(comp.type);
-    const isJunction = comp.type === 'pneumatic_junction' || comp.type === 'electrical_junction';
+    const isJunction = comp.type === 'pneumatic_junction' || comp.type === 'electrical_junction' ||
+      !!comp.layout?.tapOffsetsMm || (comp.type === 'pneumatic_manifold' && !!native?.taps.has(comp.id));
+    if (comp.layout?.tapOffsetsMm) {
+      const taps = Object.values(comp.layout.tapOffsetsMm);
+      boxMm.x = originX + Math.min(...taps) - 2;
+      boxMm.width = Math.max(...taps) - Math.min(...taps) + 4;
+    }
 
     if (isActuator && comp.distanceRule && comp.distanceRule.length > 0) {
       reservedBoxes.push({
@@ -312,28 +331,48 @@ export function renderCircuitToSvg(
   const wireSegments: Array<WireSegmentMm & { edge: ConnectionEdge; domain: 'pneumatic' | 'electrical' }> = [];
   let totalWireLengthMm = 0;
   let bendCount = 0;
+  let diagonalSegments = 0;
+  let detours = 0;
+  const details: string[] = [];
+  for (const { comp, originX, originY } of resolved.values()) {
+    if (native || !comp.layout?.tapOffsetsMm) continue;
+    const taps = Object.entries(comp.layout.tapOffsetsMm).sort((a,b) => a[1] - b[1]);
+    for (let i = 1; i < taps.length; i++) {
+      const [p,x] = taps[i-1], [q,y] = taps[i];
+      const edge: ConnectionEdge = { id: 'rail/' + comp.id, domain: 'pneumatic',
+        from: {componentId: comp.id, port: p}, to: {componentId: comp.id, port: q} };
+      wireSegments.push({x1: originX + x, x2: originX + y, y1: originY + 3, y2: originY + 3,
+        edge, netId: edge.id, domain: edge.domain});
+      totalWireLengthMm += y - x;
+    }
+  }
 
-  for (const edge of activeEdges) {
+  for (const edge of [...activeEdges, ...(native?.bridges ?? [])]) {
     const fc = resolved.get(edge.from.componentId);
     const tc = resolved.get(edge.to.componentId);
-    if (!fc || !tc) continue;
 
     let pts =
       edge.waypoints && edge.waypoints.length >= 2
         ? edge.waypoints
         : fallbackWaypointsByEdgeId.get(edge.id) ?? null;
     if (!pts) {
+      if (!fc || !tc) continue;
       const p1 = computeComponentPortWorldMm(fc.comp, edge.from.port, fc.originX, fc.originY);
       const p2 = computeComponentPortWorldMm(tc.comp, edge.to.port, tc.originX, tc.originY);
       pts = [p1, p2];
     }
 
     let prevDir: 'H' | 'V' | null = null;
+    const startBends = bendCount;
     for (let i = 0; i < pts.length - 1; i++) {
       const a = pts[i];
       const b = pts[i + 1];
       const len = Math.hypot(b.x - a.x, b.y - a.y);
       if (len < 0.05) continue;
+      if (Math.abs(b.x - a.x) > 0.05 && Math.abs(b.y - a.y) > 0.05) {
+        diagonalSegments++;
+        details.push(`Diagonal on ${edge.id} from (${a.x}, ${a.y}) to (${b.x}, ${b.y}).`);
+      }
       totalWireLengthMm += len;
       const dir: 'H' | 'V' = Math.abs(b.x - a.x) >= Math.abs(b.y - a.y) ? 'H' : 'V';
       if (prevDir && prevDir !== dir) bendCount += 1;
@@ -348,6 +387,10 @@ export function renderCircuitToSvg(
         domain: edge.domain,
       });
     }
+    if (bendCount - startBends > 4) {
+      detours++;
+      details.push(`Long route ${edge.id} from ${edge.from.componentId} to ${edge.to.componentId} has ${bendCount - startBends} bends.`);
+    }
   }
 
   const labelables: LabelableSymbol[] = [...resolved.values()].map((r) => ({
@@ -355,21 +398,21 @@ export function renderCircuitToSvg(
     type: r.comp.type,
     label: r.comp.label,
     sectionLabel: r.comp.sectionLabel,
+    sectionCenterMm: r.comp.layout?.sectionCenterMm,
     boxMm: r.boxMm,
     pistonRodBoxMm: r.pistonRodBoxMm,
     isActuator: r.isActuator,
     isValve: r.isValve,
-    isJunction: r.isJunction,
+    isJunction: r.isJunction && !r.comp.layout?.tapOffsetsMm,
   }));
 
-  const placedLabels = placeSchematicLabels({
+  const placedLabels = native?.labels ?? placeSchematicLabels({
     symbols: labelables,
     wireSegmentsMm: wireSegments,
     sheetBoundsMm: safeBounds,
     reservedBoxesMm: reservedBoxes,
   });
 
-  const details: string[] = [];
   const compList = [...resolved.values()].filter((r) => !r.isJunction);
 
   let componentOverlaps = 0;
@@ -388,6 +431,7 @@ export function renderCircuitToSvg(
   let outOfBoundsCount = 0;
   for (const r of compList) {
     if (
+      !Number.isFinite(r.comp.layout?.x) || !Number.isFinite(r.comp.layout?.y) ||
       r.boxMm.x < 1 ||
       r.boxMm.y < 1 ||
       r.boxMm.x + r.boxMm.width > sheetW - 1 ||
@@ -421,13 +465,21 @@ export function renderCircuitToSvg(
   }
 
   let wireCrossings = 0;
+  let wireOverlaps = 0;
   for (let i = 0; i < wireSegments.length; i++) {
     for (let j = i + 1; j < wireSegments.length; j++) {
       const a = wireSegments[i];
       const b = wireSegments[j];
       if (a.edge.id === b.edge.id) continue;
+      const commonPort = [a.edge.from, a.edge.to].some(p =>
+        [b.edge.from, b.edge.to].some(q => p.componentId === q.componentId && p.port === q.port));
+      if (!commonPort && segmentsOverlap(a,b)) {
+        wireOverlaps++;
+        if (wireOverlaps <= 10) details.push(`Superimposed lines ${a.edge.id} and ${b.edge.id}.`);
+      }
       if (segmentsProperlyCross(a, b)) {
         wireCrossings += 1;
+        if (wireCrossings <= 5) details.push(`Crossing between ${a.edge.id} and ${b.edge.id}.`);
       }
     }
   }
@@ -444,6 +496,9 @@ export function renderCircuitToSvg(
     wireThroughComponent * 15 -
     outOfBoundsCount * 20 -
     labelOverlaps * 10 -
+    wireOverlaps * 10 -
+    diagonalSegments * 10 -
+    Math.min(10, detours) -
     lblMetrics.labelWireHits * 2 -
     Math.min(20, wireCrossings * 1.5);
   const qualityScore = Math.max(0, Math.min(100, Math.round(rawScore)));
@@ -451,7 +506,7 @@ export function renderCircuitToSvg(
     componentOverlaps === 0 &&
     wireThroughComponent === 0 &&
     outOfBoundsCount === 0 &&
-    labelOverlaps === 0;
+    labelOverlaps === 0 && wireOverlaps === 0 && diagonalSegments === 0 && lblMetrics.labelWireHits === 0;
 
   const parts: string[] = [];
   const pxW = Math.round(sheetW * scale);
@@ -465,8 +520,14 @@ export function renderCircuitToSvg(
   parts.push(
     `<rect x="${titleBlockBox.x}" y="${titleBlockBox.y}" width="${titleBlockBox.width}" height="${titleBlockBox.height}" fill="#f8fafc" stroke="#1e293b" stroke-width="0.35"/>`,
   );
+  const titleText = doc.metadata.title || 'Pneumatic Schematic';
+  const maxTitleChars = Math.max(20, Math.floor((titleBlockBox.width - 6) / 1.75));
+  const titleFontSize =
+    titleText.length > maxTitleChars
+      ? Math.max(2.0, Number(((3.2 * maxTitleChars) / titleText.length).toFixed(2)))
+      : 3.2;
   parts.push(
-    `<text x="${titleBlockBox.x + 3}" y="${titleBlockBox.y + 6}" font-family="sans-serif" font-size="3.2" font-weight="bold" fill="#0f172a">${escapeXml(doc.metadata.title || 'Pneumatic Schematic')}</text>`,
+    `<text x="${titleBlockBox.x + 3}" y="${titleBlockBox.y + 6}" font-family="sans-serif" font-size="${titleFontSize}" font-weight="bold" fill="#0f172a">${escapeXml(titleText)}</text>`,
   );
   parts.push(
     `<text x="${titleBlockBox.x + 3}" y="${titleBlockBox.y + 11}" font-family="monospace, sans-serif" font-size="2.3" fill="#475569">${escapeXml(`${doc.components.length} comps | ${doc.connections.length} wires | score ${qualityScore}/100`)}</text>`,
@@ -493,10 +554,19 @@ export function renderCircuitToSvg(
   parts.push('</g>');
 
   parts.push('<g id="components">');
+  for (const points of native?.taps.values() ?? []) {
+    for (const p of points) parts.push(`<circle cx="${p.x.toFixed(2)}" cy="${p.y.toFixed(2)}" r="0.9" fill="#0f172a"/>`);
+  }
   for (const r of resolved.values()) {
     const stroke = r.domain === 'electrical' ? '#7f1d1d' : '#0f172a';
     parts.push(`<g data-id="${escapeXml(r.comp.id)}" data-type="${escapeXml(r.comp.type)}">`);
-    if (r.isJunction) {
+    if (native?.taps.has(r.comp.id) && r.isJunction) {
+      // The physical chain was drawn above.
+    } else if (r.comp.layout?.tapOffsetsMm) {
+      for (const offset of Object.values(r.comp.layout.tapOffsetsMm)) {
+        parts.push(`<circle cx="${r.originX + offset}" cy="${r.originY + 3}" r="0.9" fill="${stroke}"/>`);
+      }
+    } else if (r.isJunction) {
       const cx = r.boxMm.x + r.boxMm.width / 2;
       const cy = r.boxMm.y + r.boxMm.height / 2;
       parts.push(`<circle cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="0.9" fill="${stroke}"/>`);
@@ -536,7 +606,7 @@ export function renderCircuitToSvg(
   for (const term of embeddedTerminators) {
     const host = resolved.get(term.hostId);
     if (!host) continue;
-    const pt = computeComponentPortWorldMm(host.comp, term.hostPort, host.originX, host.originY);
+    const pt = native?.terminalPoints.get(term.id) ?? computeComponentPortWorldMm(host.comp, term.hostPort, host.originX, host.originY);
     if (term.kind === 'EX3') {
       const tx = pt.x;
       const ty = pt.y;
@@ -575,6 +645,9 @@ export function renderCircuitToSvg(
       componentOverlaps,
       wireThroughComponent,
       wireCrossings,
+      wireOverlaps,
+      diagonalSegments,
+      detours,
       labelOverlaps,
       labelWireHits: lblMetrics.labelWireHits,
       outOfBoundsCount,

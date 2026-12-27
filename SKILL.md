@@ -2,7 +2,22 @@
 
 Use this server to design, inspect, validate, simulate, render SVG previews of, and iteratively self-heal Festo FluidSIM Pneumatics 4.5 (`.ct` and `.fsim.json`) circuits completely headlessly.
 
-## Golden Workflow (Minimal Round-Trips)
+## Drawing workflow for every agent
+
+1. **Plan the page before building.** List the shared supply and exhaust, the actuator branches in reading order, and the electrical rungs. Use one stable `group` per function such as `01_clamp` and `02_lift`. Include the actuator, its valve, inline devices and local sensors. Put a short `sectionLabel` on one member of each group. Keep common supply devices outside those groups. Use distinct device and coil designations where the source drawing distinguishes them.
+2. **Describe connections by port.** Use the catalog, named nets for shared connections and inline `portTerminators` for plugs and silencers. Omit optional rotations unless the circuit specifies an orientation. Avoid coordinates. Keep all original port identities, flow directions and signal labels when improving appearance.
+3. **Read the drawing result.** The server compares candidate layouts on the target format before writing. `layoutComparison` shows each distinct candidate evaluated successfully. `layoutStrategy` identifies the selected one. `layoutReview` gives the result, examples and the next action. A successful save, a high quality score and a passing sequence each answer different questions.
+
+| layoutReview.status | Agent action |
+| --- | --- |
+| `blocked` | Hold delivery. Inspect the named devices or edges. Correct group membership, ambiguous designations or misplaced headings. Preview a patch with `dryRun: true`. If the generator returns `LAYOUT_BLOCKED`, read `error.details` and correct the source request. |
+| `review` | Trace the listed crossings and routes with more than four bends in the SVG. Check that only intended junctions have dots. Compare against the design and disclose any unresolved ambiguity. |
+| `pass` | Inspect the full SVG once. Check the intended branch order, ports, labels, and the space around rods and switches. |
+
+4. **Repair existing drawings safely.** Run `circuit_auto_layout` with `{"path":"circuits/example.ct","dryRun":true}`. Compare the current drawing with the proposals. Save with `dryRun: false` and `backup: true` when appropriate. If the current layout wins, avoid repeating the identical request. Use `circuit_apply_patch` with `update_component` to change grouping or headings when needed.
+5. **Verify the saved target.** Call `circuit_render_svg`, `circuit_validate`, and `circuit_verify_sequence` or `circuit_simulate` on the exact delivery path. Check both formats separately if delivering both. Report the checked filename, collision counts, remaining crossings and simulation outcome. Native FluidSIM text metrics and dynamic symbols can differ from the SVG. Only claim an application check if the file was opened and checked in FluidSIM.
+
+## Tool reference
 
 1. **Discover exact schemas first (never guess component types or port numbers):**
    - Call `catalog_search` with a keyword (e.g. `"5/2"`, `"cylinder"`, `"relay"`, `"throttle"`).
@@ -21,7 +36,7 @@ Use this server to design, inspect, validate, simulate, render SVG previews of, 
    - Start with `circuit_create` (`template: "pneumatic_basic"` or `"electro_pneumatic_24v"`).
    - Batch multiple `add_component`, `connect`, `set_distance_rule`, `set_label`, `set_port_terminator`, and `set_net` operations into a single `circuit_apply_patch` call (`workflows/patchWorkflow`).
    - Pass `dryRun: true` when you want to preview preflight + static validation without modifying disk.
-   - Never compute 2D coordinates — `layoutRouter` + bitmap A* `wireRouter` place and route automatically with zero overlap.
+   - Let the server place and route automatically, then use the drawing workflow above.
 
 4. **Close the verification loop (`inspect -> validate -> simulate -> render -> patch`):**
    - Call `circuit_inspect` on existing `.ct` files to read actuators, valves, `detectedInputs` (button/detent labels like `START`, `STOP`, `S1`, `ESTOP`), and validation summary in one shot.

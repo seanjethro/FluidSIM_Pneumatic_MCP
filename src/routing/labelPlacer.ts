@@ -24,6 +24,7 @@ export interface LabelableSymbol {
   type: string;
   label?: string;
   sectionLabel?: string;
+  sectionCenterMm?: number;
   boxMm: RectMm;
   pistonRodBoxMm?: RectMm;
   isActuator?: boolean;
@@ -145,13 +146,17 @@ function generateCandidatePositions(
   h: number,
 ): Array<{ x: number; y: number; prefPenalty: number }> {
   const b = sym.boxMm;
-  const gap = 1.8;
+  const gap = sym.isValve ? 5 : 2.6;
   const cx = b.x + b.width / 2 - w / 2;
   const cy = b.y + b.height / 2 - h / 2;
 
   const base: Array<{ x: number; y: number; prefPenalty: number }> = [];
 
-  if (sym.isActuator) {
+  if (sym.type === 'pneumatic_manifold') {
+    base.push({ x: b.x, y: b.y - h - gap, prefPenalty: 0 },
+      { x: b.x + 10, y: b.y - h - gap, prefPenalty: 1 },
+      { x: b.x, y: b.y + b.height + gap, prefPenalty: 2 });
+  } else if (sym.isActuator) {
     base.push(
       { x: b.x, y: b.y - h - gap, prefPenalty: 0 },
       { x: cx, y: b.y - h - gap, prefPenalty: 1 },
@@ -162,6 +167,7 @@ function generateCandidatePositions(
     );
   } else if (sym.isValve) {
     base.push(
+      { x: b.x, y: b.y - h - gap, prefPenalty: 0 },
       { x: b.x - w - gap, y: cy, prefPenalty: 0 },
       { x: b.x - w - gap, y: b.y, prefPenalty: 1 },
       { x: b.x + b.width + gap, y: cy, prefPenalty: 2 },
@@ -281,6 +287,9 @@ export function placeSchematicLabels(input: LabelPlacementInput): PlacedTextLabe
 
     const centerX = (minX + maxX) / 2 - width / 2;
     const candidates: Array<{ x: number; y: number; prefPenalty: number }> = [
+      ...groupSyms.filter(s => s.sectionCenterMm !== undefined).map(s => ({
+        x: s.sectionCenterMm! - width / 2, y: 35, prefPenalty: -5,
+      })),
       { x: centerX, y: Math.max(sheetBoundsMm.y + 1, minY - height - 5), prefPenalty: 0 },
       { x: minX, y: Math.max(sheetBoundsMm.y + 1, minY - height - 5), prefPenalty: 2 },
       { x: maxX - width, y: Math.max(sheetBoundsMm.y + 1, minY - height - 5), prefPenalty: 3 },
@@ -421,6 +430,7 @@ export function evaluateLabelMetrics(
     for (const seg of wireSegmentsMm) {
       if (segmentIntersectsRect(seg, lbl.boxMm, 0.25)) {
         labelWireHits += 1;
+        details.push(`Label "${lbl.text}" (${lbl.ownerId}) intersects line ${seg.netId ?? 'unknown'}.`);
         break;
       }
     }

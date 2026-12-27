@@ -4,6 +4,7 @@ import { getCatalogComponent } from '../../registry/fluidsim45Registry';
 import { validateCircuitStatic } from '../../simulator/validator';
 import { collectCtVisualFindings } from '../../workflows/postconditionVerifier';
 import { renderCircuitToSvg } from '../../workflows/svgRenderer';
+import { layoutReview, reviewDocument } from '../../workflows/layoutReview';
 import { assertPayloadBudget, paginateWithBudget } from '../../core/pagination';
 import type { ComponentCategory, Domain } from '../../core/catalog';
 import { createNullProtoRecord, hasOwn } from '../../core/safeMap';
@@ -19,6 +20,7 @@ export function handleCircuitInspect(ctx: McpToolContext, args: { path: string }
   );
 
   const countsByCategory: Record<string, number> = createNullProtoRecord();
+  const review = reviewDocument(document, visual);
   const actuators: Array<{
     id: string;
     label?: string;
@@ -130,10 +132,11 @@ export function handleCircuitInspect(ctx: McpToolContext, args: { path: string }
     valves,
     detectedInputs,
     electricalRungCount: electricalLoadCount,
+    layoutReview: review,
     validationSummary: {
       valid: validation.valid && visual.f9SolverOk,
       f9SolverOk: visual.f9SolverOk,
-      visualLayoutOk: visual.ok,
+      visualLayoutOk: review.status !== 'blocked',
       errorCount: validation.errorCount + visual.findings.filter((f) => f.severity === 'error').length,
       warningCount: validation.warningCount + visual.findings.filter((f) => f.severity === 'warning').length,
     },
@@ -465,6 +468,7 @@ export function handleCircuitRenderSvg(
     path: relativePath,
     widthMm: rendered.widthMm,
     heightMm: rendered.heightMm,
+    layoutReview: layoutReview(rendered.diagnostics, ctVisual),
     diagnostics: {
       ...rendered.diagnostics,
       f9SolverOk: ctVisual.f9SolverOk,

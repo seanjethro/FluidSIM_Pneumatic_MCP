@@ -505,7 +505,8 @@ export function compressCtPayload(
 
   while (i < n) {
     let rleLen = 1;
-    const maxRle = Math.min((1 << indexBits) - 1, n - i);
+    // Cap RLE runs at (1 << indexBits) - 2 (2046 for 11-bit windows) matching all 263 official FluidSIM 4.5 ct/*.ct files.
+    const maxRle = Math.min((1 << indexBits) - 2, n - i);
     while (rleLen < maxRle && plainBytes[i + rleLen] === plainBytes[i]) {
       rleLen++;
     }

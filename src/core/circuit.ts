@@ -67,6 +67,10 @@ export interface ValveActuationSide {
 export interface ComponentLayout {
   x: number;
   y: number;
+  /** Horizontal manifold tap offsets from x, keyed by the logical port number. */
+  tapOffsetsMm?: Record<string, number>;
+  /** Shared heading anchor for a column of related components. */
+  sectionCenterMm?: number;
   rotationDeg?: 0 | 90 | 180 | 270;
   /** Legacy boolean or full FluidSIM 4.5 FLIPPED code (0..3). */
   flipped?: boolean | FluidSimFlippedCode;

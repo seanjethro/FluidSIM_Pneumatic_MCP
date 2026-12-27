@@ -160,6 +160,9 @@ export function parseCtContainerToDocument(
   filePath = '',
 ): CircuitDocument {
   const ast = parseCtBodyAst(container.ctBody);
+  const legacyMcp = /^ S _MCP_UNIT_PER_MM /m.test(container.ctBody) &&
+    !/^0 0 0 # 0 0 0 0 0 0$/m.test(container.ctBody);
+  const lineEndOffset = legacyMcp ? -5120 : 5120;
   const objByIdx = new Map<number, RawCtObject>();
   for (const obj of ast.objects) {
     objByIdx.set(obj.idx, obj);
@@ -348,6 +351,8 @@ export function parseCtContainerToDocument(
     const layout = {
       x: rawToMmX(obj.x1),
       y: rawToMmY(obj.y1),
+      sectionCenterMm: getScalarProp(obj.props, '_MCP_SECTION_CENTER') === undefined
+        ? undefined : getNumberProp(obj.props, '_MCP_SECTION_CENTER', 0),
       rotationDeg: rotDeg,
       ...(flipCode !== 0 ? { flipped: flipCode, mirror: flippedCodeToMirror(flipCode) } : {}),
     };
@@ -386,6 +391,8 @@ export function parseCtContainerToDocument(
         components.push({
           id: manifoldId,
           type: 'pneumatic_manifold',
+          sectionLabel: getScalarProp(obj.props, '_MCP_SECTION_LABEL'),
+          group: getScalarProp(obj.props, '_MCP_GROUP'),
           ...(lbl ? { label: lbl } : {}),
           params: { busRole },
           ...(rotDeg !== 0 ? { rotationDeg: rotDeg } : {}),
@@ -562,6 +569,10 @@ export function parseCtContainerToDocument(
         cy: (obj.y1 + obj.y2) / 2,
       });
     } else if (obj.cls === 'PTriconnection' || obj.cls === 'PVS4') {
+      if (customId) {
+        layout.x = rawToMmX((obj.x1 + obj.x2) / 2) - 2;
+        layout.y = rawToMmY((obj.y1 + obj.y2) / 2) - 2;
+      }
       const pGates = objGates.filter((g) => objByIdx.get(g.childId)?.cls === 'PConnection');
       const lbl = getCompLabelProp(obj.props);
       node = {
@@ -1164,6 +1175,49 @@ export function parseCtContainerToDocument(
     }
   }
 
+  // Recenter multi-slice pneumatic_manifold layout at the midpoint of its emitted slices
+  // so re-exporting after a title or metadata change preserves exact slice coordinates.
+  if (manifoldSliceByObjIdx.size > 0) {
+    const boundsByManifold = new Map<string, { minX: number; maxX: number; minY: number; maxY: number }>();
+    for (const [objIdx] of manifoldSliceByObjIdx.entries()) {
+      const mId = compIdByObjIdx.get(objIdx);
+      const o = objByIdx.get(objIdx);
+      if (!mId || !o) continue;
+      const b = boundsByManifold.get(mId);
+      if (!b) {
+        boundsByManifold.set(mId, { minX: o.x1, maxX: o.x2, minY: o.y1, maxY: o.y2 });
+      } else {
+        b.minX = Math.min(b.minX, o.x1);
+        b.maxX = Math.max(b.maxX, o.x2);
+        b.minY = Math.min(b.minY, o.y1);
+        b.maxY = Math.max(b.maxY, o.y2);
+      }
+    }
+    for (const c of components) {
+      if (c.type !== 'pneumatic_manifold' || !c.layout) continue;
+      const b = boundsByManifold.get(c.id);
+      if (!b) continue;
+      const proto = getFluidSim45Prototype(c.type);
+      const wMm = proto?.sizeMm.width ?? 24;
+      const hMm = proto?.sizeMm.height ?? 6;
+      const midCx = (b.minX + b.maxX) / 2;
+      const midCy = (b.minY + b.maxY) / 2;
+      c.layout.x = Number((((midCx - parsedOriginX) / parsedUnitPerMm) - wMm / 2).toFixed(2));
+      c.layout.y = Number((((midCy - parsedOriginY) / parsedUnitPerMm) + parsedYShiftMm - hMm / 2).toFixed(2));
+      for (const idx of manifoldSliceByObjIdx.keys()) {
+        if (compIdByObjIdx.get(idx) !== c.id) continue;
+        const slice = objByIdx.get(idx)!;
+        if (!getBoolProp(slice.props, '_MCP_RAIL')) continue;
+        const tap = gatesByParent.get(idx)?.find(g => g.gateNum === 2);
+        const port = tap && getScalarProp(objByIdx.get(tap.childId)?.props ?? [], '_MCP_MANIFOLD_PORT');
+        if (port && /^\d+$/.test(port)) {
+          const x = ((slice.x1 + slice.x2) / 2 - parsedOriginX) / parsedUnitPerMm;
+          (c.layout.tapOffsetsMm ??= {})[port] = Number((x - c.layout.x).toFixed(2));
+        }
+      }
+    }
+  }
+
   // Reconstruct ConnectionEdges
   const connections: ConnectionEdge[] = [];
   const usedEdgeIds = new Set<string>();
@@ -1306,8 +1360,8 @@ export function parseCtContainerToDocument(
       out.push({
         x1: cx + Number(lm[1]) - 5120,
         y1: cy + Number(lm[2]) - 5120,
-        x2: cx + Number(lm[3]) + 5120,
-        y2: cy + Number(lm[4]) + 5120,
+        x2: cx + Number(lm[3]) + lineEndOffset,
+        y2: cy + Number(lm[4]) + lineEndOffset,
       });
     }
     return out;
@@ -1351,10 +1405,12 @@ export function parseCtContainerToDocument(
         const p1 = { x: rawToMmX(s.x1), y: rawToMmY(s.y1) };
         const p2 = { x: rawToMmX(s.x2), y: rawToMmY(s.y2) };
         const last = pts[pts.length - 1];
-        if (Math.hypot(p1.x - last.x, p1.y - last.y) > 0.15) {
+        // A short orthogonal stub is still a corner. Dropping it creates a
+        // diagonal when the following run is reconstructed from the points.
+        if (p1.x !== last.x || p1.y !== last.y) {
           pts.push(p1);
         }
-        if (Math.hypot(p2.x - pts[pts.length - 1].x, p2.y - pts[pts.length - 1].y) > 0.15) {
+        if (p2.x !== pts[pts.length - 1].x || p2.y !== pts[pts.length - 1].y) {
           pts.push(p2);
         }
       }
@@ -1418,6 +1474,7 @@ export function parseCtContainerToDocument(
   // Embedded inline terminators on unconnected PConnection ports (EX3 = silencer, EX1+closed = plug, EX4 = open exhaust)
   for (const obj of ast.objects) {
     if (obj.cls !== 'PConnection') continue;
+    if (getBoolProp(obj.props, '_MCP_MANIFOLD_END')) continue;
     if (!parentByChild.has(obj.idx)) continue;
     if (connectedPortObjIndices.has(obj.idx)) continue;
 

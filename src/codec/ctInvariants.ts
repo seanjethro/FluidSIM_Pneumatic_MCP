@@ -187,8 +187,8 @@ export function verifyCtWireGeometryInvariants(
       allSegments.push({
         ax: xBase + Number(m[1]),
         ay: yBase + Number(m[2]),
-        bx: xBase + Number(m[3]),
-        by: yBase + Number(m[4]),
+        bx: cx + 5120 + Number(m[3]),
+        by: cy + 5120 + Number(m[4]),
         fromIdx: con.portObjA,
         toIdx: con.portObjB,
       });
@@ -338,6 +338,14 @@ export function verifyCtVisualLayoutInvariants(
 
   const symIds = new Set<number>();
   const formatErrors: string[] = [];
+  const records = ctBody.split(/\r?\n/);
+  const endObjects = records.indexOf('0 0 0 # 0 0 0 0 0 0');
+  const firstLink = records.findIndex((line) => /^(?:gate\d+ # |CON |line )/.test(line));
+  if (endObjects < 0 || (firstLink >= 0 && endObjects > firstLink) ||
+      records.lastIndexOf('0 0 0 # 0 0 0 0 0 0') !== endObjects ||
+      records.slice(endObjects + 1).some((line) => /^\w+ O\d+ /.test(line))) {
+    formatErrors.push('Missing, duplicated or misplaced FluidSIM object table terminator before gates.');
+  }
   let inSymSection = false;
   let currentSymId: number | null = null;
   let currentSymHasNonZero = false;
@@ -418,6 +426,21 @@ export function verifyCtVisualLayoutInvariants(
         if (FORBIDDEN_ENUM_CLASSES.has(obj.cls) && p.includes(' S state INT 4')) {
           formatErrors.push(`${obj.cls}#O${obj.objId} emits illegal hidden state on non-port class.`);
         }
+        if (/^\s+S\s+\S+\s+I\s+-?\d+\.\d+/.test(p)) {
+          formatErrors.push(
+            `${obj.cls}#O${obj.objId} emits non-integer float value with integer type tag I: "${p.trim()}".`,
+          );
+        }
+        if (obj.cls === 'text' && /^\s+S\s+font_size\s+/.test(p)) {
+          formatErrors.push(
+            `${obj.cls}#O${obj.objId} emits unsupported "font_size" property (FluidSIM 4.5 requires integer "height I <n>").`,
+          );
+        }
+        if (/^\s+S\s+PILOT_[LR]_FEST\s+/.test(p)) {
+          formatErrors.push(
+            `${obj.cls}#O${obj.objId} emits unsupported "${p.trim().split(/\s+/)[1]}" property (official FluidSIM 4.5 uses PILOT_L/R B T only).`,
+          );
+        }
         const sm = p.match(/^\s+S\s+(\S+)\s+/);
         if (sm) {
           if (seenScalar.has(sm[1])) {
@@ -441,6 +464,15 @@ export function verifyCtVisualLayoutInvariants(
       formatErrors.push(
         `${obj.cls}#O${obj.objId} has non-zero header col7 (${obj.flip}); mirroring must use "S FLIPPED I <n>".`,
       );
+    }
+
+    if (obj.cls === 'PSW1') {
+      const pswGates = ast.gates.filter((g) => g.parentId === obj.idx);
+      if (pswGates.length > 1) {
+        formatErrors.push(
+          `PSW1#O${obj.objId} emits ${pswGates.length} gates (official FluidSIM 4.5 PSW1 supports strictly 1 gate; use PEW for 2-port differential switches).`,
+        );
+      }
     }
 
     if (PORT_CLASSES.has(obj.cls)) continue;

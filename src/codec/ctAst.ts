@@ -88,6 +88,16 @@ export function sanitizeCtTextScalar(raw: unknown): string {
     }
     if (cp <= 0xff) {
       out += ch;
+    } else if (cp === 0x2013 || cp === 0x2014 || cp === 0x2212) {
+      out += '-';
+    } else if (cp === 0x2018 || cp === 0x2019) {
+      out += "'";
+    } else if (cp === 0x201c || cp === 0x201d) {
+      out += '"';
+    } else if (cp === 0x2192) {
+      out += '->';
+    } else if (cp === 0x2190) {
+      out += '<-';
     } else {
       // Fold common diacritics or replace unsupported code points cleanly
       const folded = ch.normalize('NFKD').replace(/[^\x20-\xff]/g, '');
@@ -229,6 +239,8 @@ export function getNumberProp(props: readonly string[], key: string, fallback: n
 }
 
 export function getCompLabelProp(props: readonly string[]): string | undefined {
+  const designation = getScalarProp(props, '_MCP_DESIGNATION');
+  if (designation) return designation;
   const lbl = getScalarProp(props, 'label');
   if (lbl && lbl.trim().length > 0) return lbl.trim();
   const des = getScalarProp(props, 'DES');
@@ -251,6 +263,10 @@ export function computeSemanticFingerprint(
       id: c.id,
       type: c.type,
       label: c.label ?? null,
+        // Reusing preserved bytes after a redraw silently discarded every position edit.
+        layout: c.layout ?? null,
+        group: c.group ?? null,
+        sectionLabel: c.sectionLabel ?? null,
       params: c.params,
       rotationDeg: c.rotationDeg ?? c.layout?.rotationDeg ?? 0,
       flipped: c.flipped ?? c.layout?.flipped ?? 0,
@@ -265,6 +281,7 @@ export function computeSemanticFingerprint(
       from: e.from,
       to: e.to,
       domain: e.domain,
+        waypoints: e.waypoints ?? null,
     })),
   };
   return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');

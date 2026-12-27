@@ -87,8 +87,8 @@ const componentNodeSchema = z.looseObject({
   id: z.string().min(1).max(256).describe('Unique component ID.'),
   type: z.string().min(1).max(128).describe('Catalog componentType from catalog_search.'),
   label: z.string().max(256).optional().describe('Engineering label (A, K1, Y1, S1, a1, -1M1).'),
-  sectionLabel: z.string().max(256).optional().describe('Optional schematic group/section heading above this branch (e.g. "Lifting Module", "Ejecting").'),
-  group: z.string().max(256).optional().describe('Optional logical branch/column grouping tag for schematic layout.'),
+  sectionLabel: z.string().max(256).optional().describe('Short heading on one member of a group, e.g. Lift or Clamp.'),
+  group: z.string().max(256).optional().describe('Use the same group for an actuator, its inline devices, sensors and valves. Number groups to specify reading order.'),
   rotationDeg: z.number().int().optional().describe('Schematic orientation in degrees (CCW): 0, 90, 180, or 270.'),
   mirror: mirrorEnumSchema.optional().describe('D4 mirror reflection: none, horizontal (X), vertical (Y), or both (180-deg flip).'),
   flipped: z.number().int().min(0).max(3).optional().describe('FluidSIM 4.5 native FLIPPED bitmask (0=none, 1=H, 2=V, 3=both).'),
@@ -364,6 +364,8 @@ export const circuitGenerateFromSpecInputShape = {
 
 export const circuitAutoLayoutInputShape = {
   path: z.string().min(1).describe('Workspace-relative circuit file path.'),
+  dryRun: z.boolean().default(false).describe('Compare existing and proposed drawing quality without writing the file.'),
+  backup: z.boolean().optional().describe('Keep a backup when saving the selected layout.'),
 };
 
 export const circuitValidateInputShape = {

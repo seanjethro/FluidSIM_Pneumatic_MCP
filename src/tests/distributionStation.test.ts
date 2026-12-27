@@ -7,6 +7,7 @@ import { validateCircuitStatic } from '../simulator/validator';
 import { simulateCircuit } from '../simulator/simulator';
 import { serializeCircuitDocument } from '../codec/ctSerializer';
 import { parseCircuitBuffer } from '../codec/ctParser';
+import { getScalarProp, parseCtBodyAst } from '../codec/ctAst';
 import { verifyCodecRoundtrip } from '../codec/ctRoundtripGuard';
 import { decodeCtContainer, isDefaultA4Header, verifyCtPayloadLinearBounds } from '../codec/ctBinaryCodec';
 import { verifyCtTextInvariants, verifyCtVisualLayoutInvariants } from '../codec/ctInvariants';
@@ -292,6 +293,17 @@ test('Festo MPS-C Distributing Station passes static validation (0 errors, 0 war
   assert.equal(lzBounds.uninitializedReads, 0);
 
   const decoded = decodeCtContainer(ctBytes, 'distribution_station.ct');
+  const ast = parseCtBodyAst(decoded.ctBody);
+  const refs = [...decoded.ctBody.matchAll(/^ S dxf_prim_list\d* V (\d+)$/gm)].map(m => m[1]);
+  assert.equal(new Set(refs).size, refs.length, 'Each native symbol needs its own primitive list');
+  const ends = ast.objects.filter(o => getScalarProp(o.props, '_MCP_MANIFOLD_END'));
+  assert.equal(ends.length, 4);
+  assert.ok(ends.every(o => getScalarProp(o.props, 'closed') === 'T' && getScalarProp(o.props, 'ex_type') === 'EX1'));
+  for (const o of ast.objects) {
+    if (o.cls === 'PSW1') assert.equal(ast.gates.filter(g => g.parentId === o.idx).length, 1);
+    if (o.cls.startsWith('WV_')) assert.equal(getScalarProp(o.props, 'label'), undefined);
+  }
+  assert.equal(ast.objects.filter(o => getScalarProp(o.props, 'label') === '-3M1').length, 1);
   const inv = verifyCtTextInvariants(decoded.ctBody);
   assert.equal(inv.ok, true, `PTriconnection/ETriconnection 4-gate invariant failed: ${JSON.stringify(inv.badJunctions)}`);
 
@@ -395,6 +407,15 @@ test('Festo MPS-C Distributing Station passes static validation (0 errors, 0 war
   assert.equal(rt.passed, true);
 
   const { document: reparsed } = parseCircuitBuffer(ctBytes, 'distribution_station.ct');
+  for (const id of ['BUS_1', 'BUS_EXH']) {
+    const before = doc.components.find(c => c.id === id)!;
+    const after = reparsed.components.find(c => c.id === id)!;
+    assert.equal(after.layout?.x, before.layout?.x);
+    assert.equal(after.layout?.y, before.layout?.y);
+  }
+  const retitled = { ...reparsed, metadata: { ...reparsed.metadata, title: 'Retitled' } };
+  const next = decodeCtContainer(serializeCircuitDocument(retitled, { targetPath: 'clone.ct' }));
+  assert.equal(verifyCtVisualLayoutInvariants(next.ctBody, next.trailerText).ok, true);
   assert.equal(reparsed.metadata.sheetWidthMm, 420);
   assert.equal(reparsed.metadata.sheetHeightMm, 297);
   assert.equal(reparsed.metadata.allowExternalElectricalSheet, true);

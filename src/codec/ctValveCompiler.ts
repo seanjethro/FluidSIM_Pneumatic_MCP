@@ -150,9 +150,9 @@ function getValveBodyCodes(comp: ComponentNode): {
         rightBodyCv: rightCode.slice(1),
         offsets: [
           ' S OFFSET_(2tC4C) I 0',
-          ' S OFFSET_(2tC2B) I -18',
+          ' S OFFSET_(2tC2B) I 0',
           ' S OFFSET_(1tC4P) I 24',
-          ' S OFFSET_(1tC2O) I 6',
+          ' S OFFSET_(1tC2O) I 24',
         ],
         conDescrCount: 8,
       };
@@ -481,7 +481,7 @@ export function compileFluidSim45Valve(comp: ComponentNode): CompiledValveSpec {
       : []),
     ' S ACTUATION_R_EL_PN_FEST B T',
     ` S ACTUATION_R_EL_PN S ${right.elPnCode}`,
-    ...(right.internalPilot ? [' S PILOT_R_FEST B T', ' S PILOT_R B T'] : []),
+    ...(right.internalPilot ? [' S PILOT_R B T'] : []),
     ' S ACTUATION_R_ME_FEST B T',
     ` S ACTUATION_R_ME S ${right.meCode}`,
     ` S CONF_L I ${confL}`,
@@ -489,7 +489,7 @@ export function compileFluidSim45Valve(comp: ComponentNode): CompiledValveSpec {
     ` S ACTUATION_R_MA S ${right.maCode}`,
     ' S ACTUATION_L_EL_PN_FEST B T',
     ` S ACTUATION_L_EL_PN S ${left.elPnCode}`,
-    ...(left.internalPilot ? [' S PILOT_L_FEST B T', ' S PILOT_L B T'] : []),
+    ...(left.internalPilot ? [' S PILOT_L B T'] : []),
     ' S ACTUATION_L_ME_FEST B T',
     ` S ACTUATION_L_ME S ${left.meCode}`,
     ' S ACTUATION_L_MA_FEST B T',
@@ -516,9 +516,19 @@ export function compileFluidSim45Valve(comp: ComponentNode): CompiledValveSpec {
   ];
 
   const conDescrProps: string[] = [];
+  // Catalog port numbers are offset from the hose centres. These are the
+  // unscaled descriptor offsets from TP101 B_4_20, Grafcet18 and golden 01.
+  const offsets: Record<string, number[][]> = {
+    WV_2: [[13,-4],[12,4]],
+    WV_3: [[-10,-4],[-10,4],[12,4]],
+    WV_4: [[-10,-4],[12,-4],[-10,4],[12,4]],
+    WV_5: [[-10,-4],[12,-4],[-10,4],[7,12],[12,4]],
+  };
+  const positions = [...offsets[body.cls], [-17,-9], [19,-9]];
   for (let i = 1; i <= body.conDescrCount; i++) {
-    conDescrProps.push(` F con_descr${i} x_offset I 0`);
-    conDescrProps.push(` F con_descr${i} y_offset I 0`);
+    const [x,y] = positions[i - 1] ?? [0,0];
+    conDescrProps.push(` F con_descr${i} x_offset I ${x}`);
+    conDescrProps.push(` F con_descr${i} y_offset I ${y}`);
   }
 
   return {

@@ -25,6 +25,16 @@ import {
 import { verifyCircuitSequence } from '../../simulator/sequenceVerifier';
 import { validateCircuitStatic } from '../../simulator/validator';
 import { renderCircuitToSvg } from '../../workflows/svgRenderer';
+import { planLayout, requireCleanLayout, reviewDocument } from '../../workflows/layoutReview';
+
+function savePlan(ctx: McpToolContext, path: string, plan: ReturnType<typeof planLayout>, backup?: boolean) {
+  requireCleanLayout(plan);
+  const saved = saveCircuitWithPostcondition(ctx, path, plan.document, { backup });
+  const layoutReview = reviewDocument(saved.postcondition.reparsedDocument, {
+    ok: saved.postcondition.visualLayoutOk, findings: [],
+  });
+  return { ...saved, layout: { layoutReview, layoutStrategy: plan.strategy, layoutComparison: plan.comparison } };
+}
 
 interface ParamEntryInput {
   key: string;
@@ -679,16 +689,19 @@ export function handleCircuitCreate(
     });
   }
 
-  const doc = buildTemplateDocument(args.template ?? 'blank', {
+  const template = buildTemplateDocument(args.template ?? 'blank', {
     title: args.title,
     sheetSize: args.sheetSize,
     sheetDomain: args.sheetDomain,
     allowExternalElectricalSheet: args.allowExternalElectricalSheet,
   });
-  const saved = saveCircuitWithPostcondition(ctx, args.path, doc);
+  const plan = planLayout(template, args.path, 'build');
+  const doc = plan.document;
+  const saved = savePlan(ctx, args.path, plan);
 
   return {
     path: saved.relativePath,
+    ...saved.layout,
     template: args.template ?? 'blank',
     sheetWidthMm: doc.metadata.sheetWidthMm,
     sheetHeightMm: doc.metadata.sheetHeightMm,
@@ -760,18 +773,15 @@ export function handleCircuitBuild(
   }
 
   const patched = applyCircuitPatch(baseDoc, ops, { autoLayout: false });
-  const isNativeCtTarget = args.path.toLowerCase().endsWith('.ct');
-  const builtDoc =
-    args.autoLayout === false
-      ? patched.document
-      : autoLayoutCircuit(patched.document, { incremental: false, skipRouting: isNativeCtTarget });
-
-  const saved = saveCircuitWithPostcondition(ctx, args.path, builtDoc);
+  const plan = planLayout(patched.document, args.path, args.autoLayout === false ? 'fixed' : 'build');
+  const builtDoc = plan.document;
+  const saved = savePlan(ctx, args.path, plan);
   const svgPreview = renderCircuitToSvg(saved.postcondition.reparsedDocument);
 
   return {
     path: saved.relativePath,
     title: builtDoc.metadata.title,
+    ...saved.layout,
     sheetWidthMm: builtDoc.metadata.sheetWidthMm,
     sheetHeightMm: builtDoc.metadata.sheetHeightMm,
     componentCount: saved.postcondition.reparsedDocument.components.length,
@@ -809,6 +819,7 @@ export function handleCircuitClone(
   return {
     sourcePath: sourceRel,
     targetPath: saved.relativePath,
+    layoutReview: reviewDocument(saved.postcondition.reparsedDocument, { ok: saved.postcondition.visualLayoutOk, findings: [] }),
     title: cloned.metadata.title,
     componentCount: cloned.components.length,
     connectionCount: cloned.connections.length,
@@ -854,9 +865,12 @@ export function handleCircuitApplyPatch(
   const { document, relativePath } = loadCircuitFromWorkspace(ctx, args.path);
   const normalizedOps = normalizePatchOperations(args.operations);
   const patched = applyCircuitPatch(document, normalizedOps);
+  const regroup = args.operations.some(op => op.op === 'update_component' &&
+    (op.patch?.group !== undefined || op.patch?.sectionLabel !== undefined));
+  const plan = planLayout(patched.document, relativePath, regroup ? 'build' : 'patch');
 
   if (args.dryRun) {
-    const validation = validateCircuitStatic(patched.document);
+    const validation = validateCircuitStatic(plan.document);
     return {
       path: relativePath,
       dryRun: true,
@@ -866,18 +880,20 @@ export function handleCircuitApplyPatch(
       removedComponents: patched.removedComponents,
       addedConnections: patched.addedConnections,
       removedConnections: patched.removedConnections,
-      postconditionPassed: validation.valid,
+      postconditionPassed: validation.valid && plan.review.status !== 'blocked',
+      layoutReview: plan.review,
+      layoutStrategy: plan.strategy,
+      layoutComparison: plan.comparison,
       validation,
     };
   }
 
-  const saved = saveCircuitWithPostcondition(ctx, relativePath, patched.document, {
-    backup: args.backup,
-  });
+  const saved = savePlan(ctx, relativePath, plan, args.backup);
 
   return {
     path: saved.relativePath,
     dryRun: false,
+    ...saved.layout,
     appliedOperations: patched.appliedCount,
     addedComponents: patched.addedComponents,
     updatedComponents: patched.updatedComponents,
@@ -905,7 +921,7 @@ export function handleCircuitGenerateFromSpec(
     });
   }
 
-  const doc = generateCircuitFromSpec({
+  const generated = generateCircuitFromSpec({
     title: args.title,
     sheetSize: args.sheetSize,
     actuators: args.actuators,
@@ -915,7 +931,9 @@ export function handleCircuitGenerateFromSpec(
     includeEStop: args.includeEStop,
   });
 
-  const saved = saveCircuitWithPostcondition(ctx, args.path, doc);
+  const plan = planLayout(generated, args.path, 'build');
+  const doc = plan.document;
+  const saved = savePlan(ctx, args.path, plan);
   const shouldVerify = args.verifySequence !== false;
 
   let sequenceVerification = undefined;
@@ -944,6 +962,7 @@ export function handleCircuitGenerateFromSpec(
     path: saved.relativePath,
     controlMethod: args.controlMethod,
     sheetWidthMm: doc.metadata.sheetWidthMm,
+    ...saved.layout,
     sheetHeightMm: doc.metadata.sheetHeightMm,
     componentCount: doc.components.length,
     connectionCount: doc.connections.length,
@@ -953,17 +972,23 @@ export function handleCircuitGenerateFromSpec(
   };
 }
 
-export function handleCircuitAutoLayout(ctx: McpToolContext, args: { path: string }) {
+export function handleCircuitAutoLayout(ctx: McpToolContext, args: { path: string; dryRun?: boolean; backup?: boolean }) {
   const { document, relativePath } = loadCircuitFromWorkspace(ctx, args.path);
-  const laidOut = autoLayoutCircuit(document, { incremental: false });
-  const saved = saveCircuitWithPostcondition(ctx, relativePath, laidOut);
+  const plan = planLayout(document, relativePath, 'redraw');
+  const laidOut = plan.document;
+  const saved = args.dryRun ? undefined : savePlan(ctx, relativePath, plan, args.backup);
 
   return {
-    path: saved.relativePath,
+    path: relativePath,
+    dryRun: !!args.dryRun,
+    layoutReview: saved?.layout.layoutReview ?? plan.review,
+    layoutStrategy: plan.strategy,
+    layoutComparison: plan.comparison,
+    ...(saved?.backupPath ? { backupPath: saved.backupPath } : {}),
     sheetWidthMm: laidOut.metadata.sheetWidthMm,
     sheetHeightMm: laidOut.metadata.sheetHeightMm,
     componentCount: laidOut.components.length,
     routedConnections: laidOut.connections.length,
-    postconditionPassed: saved.postcondition.passed,
+    ...(saved ? { postconditionPassed: saved.postcondition.passed } : {}),
   };
 }

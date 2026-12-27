@@ -1374,3 +1374,92 @@ test('v3 CLI & Stdio Transport: rejects invalid CLI flags, works through junctio
     fs.rmSync(linkHolder, { recursive: true, force: true });
   }
 });
+
+test('v3.0.1 FluidSIM 4.5 compatibility: integer text height, zero PILOT_L_FEST, 1-gate PSW1, manifold labels/clone, orthogonal re-parse, and Venturi shutoff vent', () => {
+  const ws = makeTempDir('fsim-v301-compat-');
+  try {
+    const ctx = makeCtx(ws, 'authoring');
+
+    // 1) Build pneumatic sheet with em-dash title, labeled manifold/source, PSW1, Venturi + 2/2 NC, and internal pilot valve
+    const buildRes = handleCircuitBuild(ctx, {
+      path: 'compat.ct',
+      title: 'MPS-C Station Verteilen — Pneumatic',
+      sheetSize: 'DIN_A3_LANDSCAPE',
+      sheetDomain: 'pneumatic-only',
+      allowExternalElectricalSheet: true,
+      components: [
+        { id: 'SRC_1', type: 'air_source', label: '1', paramsJson: '{"pressureBar":6}' },
+        { id: 'BUS_1', type: 'pneumatic_manifold', label: '1/11', paramsJson: '{"busRole":"supply"}' },
+        { id: 'V_1V1', type: 'valve_5_2', label: '-1V1', sectionLabel: 'Ejecting Cylinder (-1A1)', leftActuation: { type: 'solenoid', label: '-1M1', internalPilot: true, manualOverride: true }, rightActuation: { type: 'pneumatic_spring' }, portTerminators: { '3': 'silencer', '5': 'silencer' } },
+        { id: 'CYL_1A1', type: 'cylinder_double_acting', label: '-1A1', paramsJson: '{"strokeMm":80,"initialPositionMm":80}', distanceRule: [{ label: '-1B1', positionMm: 0 }, { label: '-1B2', positionMm: 80 }] },
+        { id: 'V_2M1', type: 'valve_2_2', label: '-2M1', paramsJson: '{"normalState":"NC"}', leftActuation: { type: 'solenoid', label: '-2M1', internalPilot: true }, rightActuation: { type: 'pneumatic_spring' } },
+        { id: 'V_2M2', type: 'valve_2_2', label: '-2M2', paramsJson: '{"normalState":"NC"}', leftActuation: { type: 'solenoid', label: '-2M2', internalPilot: true }, rightActuation: { type: 'pneumatic_spring' } },
+        { id: 'VENT_2V1', type: 'vacuum_suction_nozzle', label: '-2V1', mirror: 'horizontal', paramsJson: '{"vacuumBar":-0.75,"minSupplyBar":3}', portTerminators: { '3': 'silencer' } },
+        { id: 'CHK_2V2', type: 'check_valve_spring', label: '-2V2', rotationDeg: 180, paramsJson: '{"crackingPressureBar":0.15}' },
+        { id: 'J_VAC', type: 'pneumatic_junction' },
+        { id: 'CUP_2A1', type: 'vacuum_sucker', label: '-2A1', paramsJson: '{"gripThresholdBar":-0.3}' },
+        { id: 'PSW_2B1', type: 'pressure_switch_differential', label: '-2B1', paramsJson: '{"pressureBar":-0.45,"triggerMode":"below"}' },
+      ],
+      connections: [
+        { from: { componentId: 'SRC_1', port: '1' }, to: { componentId: 'BUS_1', port: '1' } },
+        { from: { componentId: 'BUS_1', port: '2' }, to: { componentId: 'V_1V1', port: '1' } },
+        { from: { componentId: 'V_1V1', port: '2' }, to: { componentId: 'CYL_1A1', port: 'A' } },
+        { from: { componentId: 'V_1V1', port: '4' }, to: { componentId: 'CYL_1A1', port: 'B' } },
+        { from: { componentId: 'BUS_1', port: '3' }, to: { componentId: 'V_2M1', port: '1' } },
+        { from: { componentId: 'BUS_1', port: '4' }, to: { componentId: 'V_2M2', port: '1' } },
+        { from: { componentId: 'V_2M1', port: '2' }, to: { componentId: 'VENT_2V1', port: '1' } },
+        { from: { componentId: 'VENT_2V1', port: '1v' }, to: { componentId: 'CHK_2V2', port: '2' } },
+        { from: { componentId: 'CHK_2V2', port: '1' }, to: { componentId: 'J_VAC', port: '1' } },
+        { from: { componentId: 'V_2M2', port: '2' }, to: { componentId: 'J_VAC', port: '2' } },
+        { from: { componentId: 'J_VAC', port: '3' }, to: { componentId: 'CUP_2A1', port: '1v' } },
+        { from: { componentId: 'J_VAC', port: '4' }, to: { componentId: 'PSW_2B1', port: 'P1' } },
+      ],
+    });
+    assert.equal(buildRes.postconditionPassed, true);
+
+    // 2) Verify raw decoded .ct container has zero font_size, zero float-after-I, zero PILOT_L_FEST, PSW1 1-gate, em-dash -> '-', and CON PLine COLOR/Style
+    const raw = fs.readFileSync(path.join(ws, 'compat.ct'));
+    const dec = decodeCtContainer(raw);
+    assert.equal(/S font_size /.test(dec.ctBody), false, 'Must not emit font_size');
+    assert.equal(/\sI\s+-?\d+\.\d+/.test(dec.ctBody), false, 'Must not emit float after integer type tag I');
+    assert.equal(/PILOT_[LR]_FEST/.test(dec.ctBody), false, 'Must not emit PILOT_L_FEST/PILOT_R_FEST');
+    assert.ok(dec.ctBody.includes('S height I 16'), 'Title text must use integer height I 16');
+    assert.ok(dec.ctBody.includes('MPS-C Station Verteilen - Pneumatic'), 'Em-dash must transliterate cleanly to ASCII hyphen');
+    assert.ok(dec.ctBody.includes('S COLOR I 0') && dec.ctBody.includes('S Style I 2'), 'CON PLine must emit COLOR/Style props');
+
+    const visual = verifyCtVisualLayoutInvariants(dec.ctBody, dec.trailerText, { sheetWidthMm: 420, sheetHeightMm: 297 });
+    assert.equal(visual.ok, true, JSON.stringify({ formatErrors: visual.formatErrors, overlaps: visual.overlaps, wire: visual.wireGeometry }));
+    assert.equal(visual.wireGeometry.nonOrthogonalSegments, 0, 'Re-parsed .ct segments must be strictly orthogonal');
+
+    // 3) Re-parse -> clone with new title succeeds cleanly (BUG-3 regression)
+    const parsed = parseCircuitBuffer(raw, 'compat.ct').document;
+    const renamed: CircuitDocument = { ...parsed, metadata: { ...parsed.metadata, title: 'MPS-C Cloned Title' } };
+    const reEncoded = serializeCircuitDocument(renamed, { targetPath: 'compat_clone.ct' });
+    const decClone = decodeCtContainer(reEncoded);
+    const cloneVisual = verifyCtVisualLayoutInvariants(decClone.ctBody, decClone.trailerText, { sheetWidthMm: 420, sheetHeightMm: 297 });
+    assert.equal(cloneVisual.formatErrors.length, 0, cloneVisual.formatErrors.join('; '));
+    assert.equal(cloneVisual.overlaps.length, 0, JSON.stringify(cloneVisual.overlaps));
+
+    // 4) Venturi vacuum returns to 0 bar after -2M1 closes, and cup does NOT trap +6 bar after -2M2 blow-off closes (BUG-4 regression)
+    const sim = simulateCircuit(parsed, {
+      durationMs: 2500,
+      stepMs: 20,
+      inputs: [
+        { label: '-2M1', action: 'press', atMs: 100, durationMs: 600 },
+        { label: '-2M2', action: 'press', atMs: 1200, durationMs: 400 },
+      ],
+      includeSamples: true,
+      sampleIntervalMs: 100,
+    });
+    const samples = sim.samples ?? [];
+    assert.ok(samples.length > 0, 'Expected simulation samples');
+    const atVac = samples.find((s) => s.timeMs >= 500)!;
+    assert.equal(atVac.vacuum?.['CUP_2A1']?.gripped, true, 'Cup should grip while -2M1 is energized');
+    const afterVacOff = samples.find((s) => s.timeMs >= 1000)!;
+    assert.equal(afterVacOff.vacuum?.['VENT_2V1']?.pressureBar, 0, 'Venturi should return to 0 bar once -2M1 closes');
+    const afterBlowOff = samples[samples.length - 1];
+    assert.ok((afterBlowOff.vacuum?.['CUP_2A1']?.pressureBar ?? 99) <= 0.01, `Cup must not trap +6 bar after blow-off closes (got ${afterBlowOff.vacuum?.['CUP_2A1']?.pressureBar})`);
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});

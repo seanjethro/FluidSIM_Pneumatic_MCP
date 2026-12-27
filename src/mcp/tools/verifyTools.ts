@@ -8,6 +8,7 @@ import type { McpToolContext } from './context';
 import { loadCircuitFromWorkspace } from './context';
 import { validateCircuitStatic } from '../../simulator/validator';
 import { collectCtVisualFindings } from '../../workflows/postconditionVerifier';
+import { reviewDocument } from '../../workflows/layoutReview';
 import { simulateCircuit } from '../../simulator/simulator';
 import { verifyCircuitSequence } from '../../simulator/sequenceVerifier';
 import { paginateWithBudget } from '../../core/pagination';
@@ -47,12 +48,14 @@ export function handleCircuitValidate(
     document.metadata.sheetHeightMm,
   );
   const findings = [...report.findings, ...visual.findings];
+  const layoutReview = reviewDocument(document, visual);
   const errorCount = findings.filter((f) => f.severity === 'error').length;
   return {
     path: relativePath,
     valid: errorCount === 0 && visual.f9SolverOk,
     f9SolverOk: visual.f9SolverOk,
-    visualLayoutOk: visual.ok,
+    visualLayoutOk: layoutReview.status !== 'blocked',
+    layoutReview,
     errorCount,
     warningCount: findings.filter((f) => f.severity === 'warning').length,
     findings,
