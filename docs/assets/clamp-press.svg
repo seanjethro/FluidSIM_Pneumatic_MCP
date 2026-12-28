@@ -1,4 +1,4 @@
-<svg id="still" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1120" height="366" viewBox="0 0 1120 366" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1120" height="366" viewBox="0 0 1120 366" role="img" aria-labelledby="title desc">
   <title id="title">Clamp and press — simulated cylinder travel</title>
   <desc id="desc">Cylinder A extends 100 mm and B extends 80 mm. After a 500 ms timer B retracts, then A. The graph covers four simulated seconds.</desc>
   <!-- Position samples from examples/clamp-press.mjs, simplified between changes in slope.
@@ -137,8 +137,6 @@
       66.25%{transform:translateY(0px)}
       100%{transform:translateY(0px)}
     }
-    /* The README selects #still when the host page requests reduced motion. */
-    #still:target .moving{animation:none}
   </style>
   <rect width="1120" height="366" rx="16" fill="url(#back)"/>
   <rect y="78" width="1120" height="276" fill="url(#dots)"/>

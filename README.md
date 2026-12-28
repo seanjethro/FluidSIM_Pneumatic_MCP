@@ -19,7 +19,7 @@
 </p>
 
 <picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/clamp-press.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/clamp-press-still.png">
   <img src="docs/assets/clamp-press.svg" alt="Two simulated cylinders with synchronized position traces. A extends 100 mm, B extends 80 mm, a 500 ms timer runs, then B and A retract.">
 </picture>
 
