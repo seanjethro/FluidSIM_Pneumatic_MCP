@@ -12,13 +12,16 @@
 </p>
 
 <p align="center">
-  <a href="#run-the-demo"><strong>Run the demo</strong></a> ·
-  <a href="#connect-your-client">Client setup</a> ·
+  <a href="#run-the-demo"><strong>Demo</strong></a> ·
+  <a href="#connect-your-client">Setup</a> ·
   <a href="#inside-fluidsim">Screenshots</a> ·
   <a href="docs/TOOLS.md">20 tools</a>
 </p>
 
-![Two simulated cylinders with synchronized position traces. A extends 100 mm, B extends 80 mm, a 500 ms timer runs, then B and A retract.](docs/assets/clamp-press.svg)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/clamp-press.svg#still">
+  <img src="docs/assets/clamp-press.svg" alt="Two simulated cylinders with synchronized position traces. A extends 100 mm, B extends 80 mm, a 500 ms timer runs, then B and A retract.">
+</picture>
 
 > Build a clamp-and-press circuit. Extend A to clamp the part, extend B to press it, wait 500 ms, then retract B before releasing A.
 
