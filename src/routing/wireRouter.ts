@@ -87,8 +87,8 @@ export function getFluidSimPrintableBounds(sheetWidthMm: number, sheetHeightMm: 
   }
 
   if (wMm > 300 || (wMm > 225 && hMm > 225)) {
-    // DIN_A3_LANDSCAPE (420 x 297 mm) or dynamically expanded sheet
-    const maxX = wMm <= 425 ? 1240000 : Math.max(1240000, Math.round((wMm - 24) * FS_UNIT_PER_MM));
+    // DIN_A3_LANDSCAPE (420 x 297 mm) real FluidSIM red border sits at ~1,161,000 raw X (~378 mm)
+    const maxX = wMm <= 425 ? 1152000 : Math.max(1240000, Math.round((wMm - 24) * FS_UNIT_PER_MM));
     const maxY = hMm <= 305 ? 860000 : Math.max(860000, Math.round((hMm - 24) * FS_UNIT_PER_MM));
     return {
       minX: 6144,

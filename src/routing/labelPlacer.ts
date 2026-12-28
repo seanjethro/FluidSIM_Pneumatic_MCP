@@ -148,7 +148,7 @@ function generateCandidatePositions(
 ): Array<{ x: number; y: number; prefPenalty: number }> {
   const b = sym.boxMm;
   const gap = sym.isValve ? 4.2 : 2.6;
-  const valveSideGap = 7.5;
+  const valveSideGap = 3.0;
   const cx = b.x + b.width / 2 - w / 2;
   const cy = b.y + b.height / 2 - h / 2;
 
@@ -188,19 +188,28 @@ function generateCandidatePositions(
       { x: cx, y: b.y - h - gap, prefPenalty: 6 },
       { x: b.x + b.width + gap, y: cy, prefPenalty: 7 },
     );
-  } else if (sym.isValve) {
-    // Keep +-6.5mm horizontal clearance from solenoid/pilot/spring actuation glyphs
+  } else if (sym.type === 'air_service_unit') {
     base.push(
-      { x: b.x - w - valveSideGap, y: cy, prefPenalty: 0 },
-      { x: b.x + b.width + valveSideGap, y: cy, prefPenalty: 1 },
-      { x: b.x - w - valveSideGap, y: b.y, prefPenalty: 2 },
-      { x: b.x + b.width + valveSideGap, y: b.y, prefPenalty: 3 },
-      { x: b.x - w - valveSideGap, y: b.y + b.height - h, prefPenalty: 4 },
-      { x: b.x + b.width + valveSideGap, y: b.y + b.height - h, prefPenalty: 5 },
-      { x: b.x - w - 1.5, y: b.y - h - 3.5, prefPenalty: 6 },
-      { x: b.x + b.width + 1.5, y: b.y - h - 3.5, prefPenalty: 7 },
-      { x: b.x - w - 1.5, y: b.y + b.height + 3.5, prefPenalty: 8 },
-      { x: b.x + b.width + 1.5, y: b.y + b.height + 3.5, prefPenalty: 9 },
+      { x: cx, y: b.y + b.height + 2.2, prefPenalty: 0 },
+      { x: cx, y: b.y - h - 2.2, prefPenalty: 1 },
+      { x: b.x + b.width + gap, y: b.y, prefPenalty: 2 },
+      { x: b.x + b.width + gap, y: b.y + b.height + 1.5, prefPenalty: 3 },
+      { x: b.x - w - gap, y: cy, prefPenalty: 4 },
+      { x: b.x + b.width + gap, y: cy, prefPenalty: 6 },
+    );
+  } else if (sym.isValve) {
+    // Keep clean horizontal clearance from solenoid/pilot/spring actuation glyphs; prefer east on single-solenoid valves
+    base.push(
+      { x: b.x + b.width + valveSideGap, y: cy, prefPenalty: 0 },
+      { x: b.x - w - valveSideGap, y: cy, prefPenalty: 1 },
+      { x: b.x + b.width + valveSideGap, y: b.y, prefPenalty: 2 },
+      { x: b.x - w - valveSideGap, y: b.y, prefPenalty: 3 },
+      { x: b.x + b.width + valveSideGap, y: b.y + b.height - h, prefPenalty: 4 },
+      { x: b.x - w - valveSideGap, y: b.y + b.height - h, prefPenalty: 5 },
+      { x: b.x + b.width + 1.5, y: b.y - h - 3.5, prefPenalty: 6 },
+      { x: b.x - w - 1.5, y: b.y - h - 3.5, prefPenalty: 7 },
+      { x: b.x + b.width + 1.5, y: b.y + b.height + 3.5, prefPenalty: 8 },
+      { x: b.x - w - 1.5, y: b.y + b.height + 3.5, prefPenalty: 9 },
       { x: cx, y: b.y - h - gap, prefPenalty: 11 },
       { x: cx, y: b.y + b.height + gap, prefPenalty: 12 },
     );
@@ -268,10 +277,10 @@ export function placeSchematicLabels(input: LabelPlacementInput): PlacedTextLabe
     obstacles.push(s.boxMm);
     if (s.pistonRodBoxMm) obstacles.push(s.pistonRodBoxMm);
     if (s.isValve && !s.isJunction) {
-      // Reserve +-6.5mm horizontal wings for solenoid/manual-override/spring glyphs
+      // Reserve subtle outer margin beyond s.boxMm (which already includes actuation wings)
       obstacles.push(
-        { x: s.boxMm.x - 6.5, y: s.boxMm.y, width: 6.5, height: s.boxMm.height },
-        { x: s.boxMm.x + s.boxMm.width, y: s.boxMm.y, width: 6.5, height: s.boxMm.height },
+        { x: s.boxMm.x - 1.5, y: s.boxMm.y, width: 1.5, height: s.boxMm.height },
+        { x: s.boxMm.x + s.boxMm.width, y: s.boxMm.y, width: 1.5, height: s.boxMm.height },
       );
     }
     if (s.type === 'swivel_drive') {

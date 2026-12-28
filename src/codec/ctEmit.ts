@@ -941,7 +941,7 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
       labelableSymbols.push({
         id: comp.id,
         type: comp.type,
-        label: comp.label,
+        label: comp.label && !/^\d+$/.test(comp.label.trim()) ? comp.label : undefined,
         sectionLabel: comp.sectionLabel,
         sectionCenterMm: comp.layout?.sectionCenterMm,
         group: comp.group,
@@ -1399,7 +1399,8 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
         cls === 'pol2' ||
         cls === 'PEW' ||
         cls === 'PSW1');
-    const hasCustomLabelPos = cls === 'PSW1' || cls === 'PEW' || cls === 'ELW';
+    const hasCustomLabelPos =
+      cls === 'PSW1' || cls === 'PEW' || cls === 'ELW' || cls === 'E_Y001' || cls === 'E_S031';
     const nativeSolverProps = hasCustomLabelPos
       ? (proto?.defaultSolverProps ?? []).filter((p) => !/^\s*F label_pos [xy]_offset I /.test(p))
       : (proto?.defaultSolverProps ?? []);
@@ -1415,7 +1416,11 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
           ? [' F label_pos x_offset I 0', ' F label_pos y_offset I -20480']
           : cls === 'ELW'
             ? [' F label_pos x_offset I -12288', ' F label_pos y_offset I -21504']
-            : [];
+            : cls === 'E_Y001'
+              ? [' F label_pos x_offset I -4608', ' F label_pos y_offset I 0']
+              : cls === 'E_S031'
+                ? [' F label_pos x_offset I -3072', ' F label_pos y_offset I 0']
+                : [];
     const rawObjProps: string[] = [
       ...commonMcpProps,
       ...(flip > 0 ? [` S FLIPPED I ${flip}`] : []),
@@ -1749,10 +1754,13 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
         const uePos = transformPoint(anchor.x, anchor.y, baseW, baseH, emittedRot, flip);
         const gx = x1 + Math.round(uePos.x * unitPerMm);
         const ueY = y1 + Math.round(uePos.y * unitPerMm);
+        const cleanLabel = isActive ? sanitizeCtTextScalar(act!.label) : '';
+        const xMag = isActive ? Math.max(9216, 4608 + cleanLabel.length * 2560) : 0;
+        const xOff = isActive ? (isLeft ? -xMag : xMag) : 0;
         const ueProps: string[] = [
-          ` F label_pos x_offset I ${isActive ? -5120 : 0}`,
+          ` F label_pos x_offset I ${xOff}`,
           ' F label_pos y_offset I 0',
-          ...(isActive ? [` S label S ${sanitizeCtTextScalar(act!.label)}`] : [' S state INT 4']),
+          ...(isActive ? [` S label S ${cleanLabel}`] : [' S state INT 4']),
         ];
         const ueId = pushObj({
           cls: 'UEConnection',
@@ -1869,10 +1877,10 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
     if (isValve) {
       for (const [i, side] of [comp.leftActuation, comp.rightActuation].entries()) {
         if (!side?.label) continue;
-        const w = 5 + 2.5 * side.label.length;
+        const w = 2.5 + 2.3 * side.label.length;
         // Reserve left/right coil label footprint where FluidSIM renders UEConnection labels
-        const rx = i === 0 ? lxMm - w - 5 : lxMm + tBox.w + 1;
-        reservedLabelBoxesMm.push({ x: rx, y: lyMm - 1, width: w + 6, height: tBox.h + 6 });
+        const rx = i === 0 ? lxMm - w - 1 : lxMm + tBox.w + 1;
+        reservedLabelBoxesMm.push({ x: rx, y: lyMm, width: w + 1.5, height: tBox.h });
       }
     }
     labelableSymbols.push({
@@ -2181,13 +2189,15 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
     sheetHeightMm >= 280 && sheetHeightMm <= 305 && maxDocYMm <= 255
       ? Math.min(258, sheetHeightMm - 16)
       : sheetHeightMm - 16;
+  const maxPrintableLabelRightMm = (printable.maxX - originOffsetX) / unitPerMm;
+  const labelSheetWidthMm = Math.max(120, Math.min(sheetWidthMm - 12, maxPrintableLabelRightMm - 6));
   const placedLabels = placeSchematicLabels({
     symbols: labelableSymbols,
     wireSegmentsMm,
     sheetBoundsMm: {
       x: 6,
       y: labelSheetY,
-      width: sheetWidthMm - 12,
+      width: labelSheetWidthMm,
       height: Math.max(40, labelMaxBottomMm - labelSheetY),
     },
     reservedBoxesMm: reservedLabelBoxesMm,

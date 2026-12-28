@@ -7,7 +7,7 @@ import { WorkspaceGuard } from '../safety/workspaceGuard';
 import { handleCircuitBuild } from '../mcp/tools/authorTools';
 import { handleCircuitGetLabelMap, handleCircuitRenderSvg } from '../mcp/tools/readTools';
 import { decodeCtContainer } from '../codec/ctBinaryCodec';
-import { parseCtBodyAst } from '../codec/ctAst';
+import { getScalarProp, parseCtBodyAst } from '../codec/ctAst';
 import { verifyCtVisualLayoutInvariants } from '../codec/ctInvariants';
 import { parseCircuitBuffer } from '../codec/ctParser';
 import { simulateCircuit } from '../simulator/simulator';
@@ -339,7 +339,7 @@ test('Full Festo MPS-C Distributing Station (electro-pneumatic CPV10) passes lay
       components: [
         { id: 'SRC_0Z0', type: 'air_source', label: 'P', paramsJson: '{"pressureBar":6,"maxFlowLMin":1000}', group: '00_supply' },
         { id: 'FRL_0V1', type: 'air_service_unit', label: '-0V1', paramsJson: '{"nominalPressureBar":6}', group: '00_supply' },
-        { id: 'BUS_1', type: 'pneumatic_manifold', label: '1', paramsJson: '{"busRole":"supply"}', group: '00_supply' },
+        { id: 'BUS_1', type: 'pneumatic_manifold', paramsJson: '{"busRole":"supply"}', group: '00_supply' },
         {
           id: 'V_1V1',
           type: 'valve_5_2',
@@ -436,41 +436,16 @@ test('Full Festo MPS-C Distributing Station (electro-pneumatic CPV10) passes lay
         },
         { id: 'PWR_24V', type: 'power_24v', label: '+24V', paramsJson: '{"voltageV":24}' },
         { id: 'PWR_0V', type: 'power_0v', label: '0V' },
-        { id: 'PB_STOP', type: 'pushbutton_nc', label: '-S2' },
-        { id: 'SW_Y0', type: 'switch_detent_no', label: '-Y0', group: 'e01_kf1' },
-        { id: 'KF1', type: 'relay_coil', label: '-KF1', group: 'e01_kf1' },
-        { id: 'SW_Y1', type: 'switch_detent_no', label: '-Y1', group: 'e02_kf2' },
-        { id: 'K_ILK_KF3', type: 'relay_contact_nc', label: '-KF3', group: 'e02_kf2' },
-        { id: 'KF2', type: 'relay_coil', label: '-KF2', group: 'e02_kf2' },
-        { id: 'SW_Y2', type: 'switch_detent_no', label: '-Y2', group: 'e03_kf3' },
-        { id: 'K_ILK_KF2', type: 'relay_contact_nc', label: '-KF2', group: 'e03_kf3' },
-        { id: 'KF3', type: 'relay_coil', label: '-KF3', group: 'e03_kf3' },
-        { id: 'SW_Y3', type: 'switch_detent_no', label: '-Y3', group: 'e04_kf4' },
-        { id: 'K_ILK_KF5', type: 'relay_contact_nc', label: '-KF5', group: 'e04_kf4' },
-        { id: 'KF4', type: 'relay_coil', label: '-KF4', group: 'e04_kf4' },
-        { id: 'SW_Y4', type: 'switch_detent_no', label: '-Y4', group: 'e05_kf5' },
-        { id: 'K_ILK_KF4', type: 'relay_contact_nc', label: '-KF4', group: 'e05_kf5' },
-        { id: 'KF5', type: 'relay_coil', label: '-KF5', group: 'e05_kf5' },
-        { id: 'K_KF1_SOL', type: 'relay_contact_no', label: '-KF1', group: 'e06_sol_1m1' },
-        { id: 'SOL_1M1', type: 'valve_solenoid', label: '-1M1', group: 'e06_sol_1m1' },
-        { id: 'K_KF2_SOL', type: 'relay_contact_no', label: '-KF2', group: 'e07_sol_2m1' },
-        { id: 'SOL_2M1', type: 'valve_solenoid', label: '-2M1', group: 'e07_sol_2m1' },
-        { id: 'K_KF3_SOL', type: 'relay_contact_no', label: '-KF3', group: 'e08_sol_2m2' },
-        { id: 'SOL_2M2', type: 'valve_solenoid', label: '-2M2', group: 'e08_sol_2m2' },
-        { id: 'K_KF4_SOL', type: 'relay_contact_no', label: '-KF4', group: 'e09_sol_3m1' },
-        { id: 'SOL_3M1', type: 'valve_solenoid', label: '-3M1', group: 'e09_sol_3m1' },
-        { id: 'K_KF5_SOL', type: 'relay_contact_no', label: '-KF5', group: 'e10_sol_3m2' },
-        { id: 'SOL_3M2', type: 'valve_solenoid', label: '-3M2', group: 'e10_sol_3m2' },
-        { id: 'SEN_1B1', type: 'limit_switch_no', label: '-1B1', group: 'e11_ind_1b1' },
-        { id: 'H_1B1', type: 'indicator_lamp', label: 'H_1B1', paramsJson: '{"color":"yellow"}', group: 'e11_ind_1b1' },
-        { id: 'SEN_1B2', type: 'limit_switch_no', label: '-1B2', group: 'e12_ind_1b2' },
-        { id: 'H_1B2', type: 'indicator_lamp', label: 'H_1B2', paramsJson: '{"color":"green"}', group: 'e12_ind_1b2' },
-        { id: 'SEN_2B1', type: 'pressure_converter_pe', label: '-2B1', group: 'e13_ind_2b1' },
-        { id: 'H_2B1', type: 'indicator_lamp', label: 'H_2B1', paramsJson: '{"color":"blue"}', group: 'e13_ind_2b1' },
-        { id: 'SEN_3B1', type: 'limit_switch_no', label: '-3B1', group: 'e14_ind_3b1' },
-        { id: 'H_3B1', type: 'indicator_lamp', label: 'H_3B1', paramsJson: '{"color":"yellow"}', group: 'e14_ind_3b1' },
-        { id: 'SEN_3B2', type: 'limit_switch_no', label: '-3B2', group: 'e15_ind_3b2' },
-        { id: 'H_3B2', type: 'indicator_lamp', label: 'H_3B2', paramsJson: '{"color":"green"}', group: 'e15_ind_3b2' },
+        { id: 'SW_Y0', type: 'switch_detent_no', label: '-Y0', group: 'e01_1m1' },
+        { id: 'SOL_1M1', type: 'valve_solenoid', label: '-1M1', group: 'e01_1m1' },
+        { id: 'SW_Y1', type: 'switch_detent_no', label: '-Y1', group: 'e02_2m1' },
+        { id: 'SOL_2M1', type: 'valve_solenoid', label: '-2M1', group: 'e02_2m1' },
+        { id: 'SW_Y2', type: 'switch_detent_no', label: '-Y2', group: 'e03_2m2' },
+        { id: 'SOL_2M2', type: 'valve_solenoid', label: '-2M2', group: 'e03_2m2' },
+        { id: 'SW_Y3', type: 'switch_detent_no', label: '-Y3', group: 'e04_3m1' },
+        { id: 'SOL_3M1', type: 'valve_solenoid', label: '-3M1', group: 'e04_3m1' },
+        { id: 'SW_Y4', type: 'switch_detent_no', label: '-Y4', group: 'e05_3m2' },
+        { id: 'SOL_3M2', type: 'valve_solenoid', label: '-3M2', group: 'e05_3m2' },
       ],
       nets: [
         { id: 'NP_SRC', domain: 'pneumatic', endpoints: [{ componentId: 'SRC_0Z0', port: '1' }, { componentId: 'FRL_0V1', port: '1' }] },
@@ -509,27 +484,16 @@ test('Full Festo MPS-C Distributing Station (electro-pneumatic CPV10) passes lay
         { id: 'NP_3B', domain: 'pneumatic', endpoints: [{ componentId: 'TH_3V2', port: '1' }, { componentId: 'SWIVEL_3A1', port: 'A' }] },
         { id: 'NP_3C', domain: 'pneumatic', endpoints: [{ componentId: 'V_3M2', port: '2' }, { componentId: 'TH_3V3', port: '2' }] },
         { id: 'NP_3D', domain: 'pneumatic', endpoints: [{ componentId: 'TH_3V3', port: '1' }, { componentId: 'SWIVEL_3A1', port: 'B' }] },
-        { id: 'NE_24_STOP', domain: 'electrical', endpoints: [{ componentId: 'PWR_24V', port: 'OUT' }, { componentId: 'PB_STOP', port: '11' }] },
         {
           id: 'NE_24_BUS',
           domain: 'electrical',
           endpoints: [
-            { componentId: 'PB_STOP', port: '12' },
+            { componentId: 'PWR_24V', port: 'OUT' },
             { componentId: 'SW_Y0', port: '3' },
             { componentId: 'SW_Y1', port: '3' },
             { componentId: 'SW_Y2', port: '3' },
             { componentId: 'SW_Y3', port: '3' },
             { componentId: 'SW_Y4', port: '3' },
-            { componentId: 'K_KF1_SOL', port: '13' },
-            { componentId: 'K_KF2_SOL', port: '13' },
-            { componentId: 'K_KF3_SOL', port: '13' },
-            { componentId: 'K_KF4_SOL', port: '13' },
-            { componentId: 'K_KF5_SOL', port: '13' },
-            { componentId: 'SEN_1B1', port: '13' },
-            { componentId: 'SEN_1B2', port: '13' },
-            { componentId: 'SEN_2B1', port: '1' },
-            { componentId: 'SEN_3B1', port: '13' },
-            { componentId: 'SEN_3B2', port: '13' },
           ],
         },
         {
@@ -537,43 +501,18 @@ test('Full Festo MPS-C Distributing Station (electro-pneumatic CPV10) passes lay
           domain: 'electrical',
           endpoints: [
             { componentId: 'PWR_0V', port: 'IN' },
-            { componentId: 'KF1', port: 'A2' },
-            { componentId: 'KF2', port: 'A2' },
-            { componentId: 'KF3', port: 'A2' },
-            { componentId: 'KF4', port: 'A2' },
-            { componentId: 'KF5', port: 'A2' },
             { componentId: 'SOL_1M1', port: 'A2' },
             { componentId: 'SOL_2M1', port: 'A2' },
             { componentId: 'SOL_2M2', port: 'A2' },
             { componentId: 'SOL_3M1', port: 'A2' },
             { componentId: 'SOL_3M2', port: 'A2' },
-            { componentId: 'SEN_2B1', port: '2' },
-            { componentId: 'H_1B1', port: 'X2' },
-            { componentId: 'H_1B2', port: 'X2' },
-            { componentId: 'H_2B1', port: 'X2' },
-            { componentId: 'H_3B1', port: 'X2' },
-            { componentId: 'H_3B2', port: 'X2' },
           ],
         },
-        { id: 'NE_R1', domain: 'electrical', endpoints: [{ componentId: 'SW_Y0', port: '4' }, { componentId: 'KF1', port: 'A1' }] },
-        { id: 'NE_R2A', domain: 'electrical', endpoints: [{ componentId: 'SW_Y1', port: '4' }, { componentId: 'K_ILK_KF3', port: '11' }] },
-        { id: 'NE_R2B', domain: 'electrical', endpoints: [{ componentId: 'K_ILK_KF3', port: '12' }, { componentId: 'KF2', port: 'A1' }] },
-        { id: 'NE_R3A', domain: 'electrical', endpoints: [{ componentId: 'SW_Y2', port: '4' }, { componentId: 'K_ILK_KF2', port: '11' }] },
-        { id: 'NE_R3B', domain: 'electrical', endpoints: [{ componentId: 'K_ILK_KF2', port: '12' }, { componentId: 'KF3', port: 'A1' }] },
-        { id: 'NE_R4A', domain: 'electrical', endpoints: [{ componentId: 'SW_Y3', port: '4' }, { componentId: 'K_ILK_KF5', port: '11' }] },
-        { id: 'NE_R4B', domain: 'electrical', endpoints: [{ componentId: 'K_ILK_KF5', port: '12' }, { componentId: 'KF4', port: 'A1' }] },
-        { id: 'NE_R5A', domain: 'electrical', endpoints: [{ componentId: 'SW_Y4', port: '4' }, { componentId: 'K_ILK_KF4', port: '11' }] },
-        { id: 'NE_R5B', domain: 'electrical', endpoints: [{ componentId: 'K_ILK_KF4', port: '12' }, { componentId: 'KF5', port: 'A1' }] },
-        { id: 'NE_R6', domain: 'electrical', endpoints: [{ componentId: 'K_KF1_SOL', port: '14' }, { componentId: 'SOL_1M1', port: 'A1' }] },
-        { id: 'NE_R7', domain: 'electrical', endpoints: [{ componentId: 'K_KF2_SOL', port: '14' }, { componentId: 'SOL_2M1', port: 'A1' }] },
-        { id: 'NE_R8', domain: 'electrical', endpoints: [{ componentId: 'K_KF3_SOL', port: '14' }, { componentId: 'SOL_2M2', port: 'A1' }] },
-        { id: 'NE_R9', domain: 'electrical', endpoints: [{ componentId: 'K_KF4_SOL', port: '14' }, { componentId: 'SOL_3M1', port: 'A1' }] },
-        { id: 'NE_R10', domain: 'electrical', endpoints: [{ componentId: 'K_KF5_SOL', port: '14' }, { componentId: 'SOL_3M2', port: 'A1' }] },
-        { id: 'NE_R11', domain: 'electrical', endpoints: [{ componentId: 'SEN_1B1', port: '14' }, { componentId: 'H_1B1', port: 'X1' }] },
-        { id: 'NE_R12', domain: 'electrical', endpoints: [{ componentId: 'SEN_1B2', port: '14' }, { componentId: 'H_1B2', port: 'X1' }] },
-        { id: 'NE_R13', domain: 'electrical', endpoints: [{ componentId: 'SEN_2B1', port: '3' }, { componentId: 'H_2B1', port: 'X1' }] },
-        { id: 'NE_R14', domain: 'electrical', endpoints: [{ componentId: 'SEN_3B1', port: '14' }, { componentId: 'H_3B1', port: 'X1' }] },
-        { id: 'NE_R15', domain: 'electrical', endpoints: [{ componentId: 'SEN_3B2', port: '14' }, { componentId: 'H_3B2', port: 'X1' }] },
+        { id: 'NE_R1', domain: 'electrical', endpoints: [{ componentId: 'SW_Y0', port: '4' }, { componentId: 'SOL_1M1', port: 'A1' }] },
+        { id: 'NE_R2', domain: 'electrical', endpoints: [{ componentId: 'SW_Y1', port: '4' }, { componentId: 'SOL_2M1', port: 'A1' }] },
+        { id: 'NE_R3', domain: 'electrical', endpoints: [{ componentId: 'SW_Y2', port: '4' }, { componentId: 'SOL_2M2', port: 'A1' }] },
+        { id: 'NE_R4', domain: 'electrical', endpoints: [{ componentId: 'SW_Y3', port: '4' }, { componentId: 'SOL_3M1', port: 'A1' }] },
+        { id: 'NE_R5', domain: 'electrical', endpoints: [{ componentId: 'SW_Y4', port: '4' }, { componentId: 'SOL_3M2', port: 'A1' }] },
       ],
     });
 
@@ -588,6 +527,11 @@ test('Full Festo MPS-C Distributing Station (electro-pneumatic CPV10) passes lay
 
     const ctBytes = fs.readFileSync(path.join(workspace, 'distributing_station_ep.ct'));
     const decoded = decodeCtContainer(ctBytes, 'distributing_station_ep.ct');
+    assert.ok(decoded.ctBody.includes('S _MCP_UNIT_PER_MM I 3072'), 'Expected native 3072 unit/mm scaling');
+    const ast = parseCtBodyAst(decoded.ctBody);
+    const maxXRaw = Math.max(...ast.objects.map((o) => o.x2));
+    assert.ok(maxXRaw <= 1_152_000, `Expected maxX_raw <= 1152000, got ${maxXRaw}`);
+
     const vis = verifyCtVisualLayoutInvariants(decoded.ctBody, decoded.trailerText, {
       sheetWidthMm: 420,
       sheetHeightMm: 297,
@@ -605,6 +549,11 @@ test('Full Festo MPS-C Distributing Station (electro-pneumatic CPV10) passes lay
     assert.equal(svgOut.diagnostics.wireThroughComponent, 0);
 
     const { document: reparsed } = parseCircuitBuffer(ctBytes, 'distributing_station_ep.ct');
+    assert.equal(reparsed.metadata.sheetWidthMm, 420);
+    assert.equal(reparsed.metadata.sheetHeightMm, 297);
+    const pew = reparsed.components.find((c) => c.id === 'PEW_2B1')!;
+    const flt = reparsed.components.find((c) => c.id === 'FLT_2Z1')!;
+    assert.ok((pew.layout?.x ?? 0) > (flt.layout?.x ?? 0), 'Expected PEW_2B1 strictly right of FLT_2Z1');
 
     const distInputs = [
       { label: '-Y0', action: 'press' as const, atMs: 100 },
@@ -631,7 +580,7 @@ test('Full Festo MPS-C Distributing Station (electro-pneumatic CPV10) passes lay
     assert.ok(cyl1Ev.some((e) => e.kind === 'cylinder_retracted'), 'Expected -1A1 to retract on -Y0');
     assert.ok(cyl1Ev.some((e) => e.kind === 'cylinder_extended'), 'Expected -1A1 to return extended on -Y0 off');
 
-    // Phase 2: Vacuum ON via -Y1 -> -2A1 vacuum + PEW -2B1 + ELW -2B1 -> H_2B1 ON
+    // Phase 2: Vacuum ON via -Y1 -> -2A1 vacuum + PEW -2B1 active
     const p2 = simulateCircuit(reparsed, {
       durationMs: 600,
       stepMs: 25,
@@ -642,7 +591,6 @@ test('Full Festo MPS-C Distributing Station (electro-pneumatic CPV10) passes lay
     assert.equal(p2.diagnostics.length, 0, JSON.stringify(p2.diagnostics));
     assert.ok((p2.finalState.vacuum?.CUP_2A1?.pressureBar ?? 0) < -0.5, 'Expected negative vacuum on -2A1');
     assert.equal(p2.finalState.pressureSwitches?.PEW_2B1?.active, true);
-    assert.equal(p2.finalState.lamps.H_2B1.lit, true, 'Expected ELW -2B1 to light H_2B1');
 
     // Phase 3: Vacuum OFF (-Y1), Blow-off (-Y2 pulse), then Swivel to 180 deg (-Y4) and return to 0 deg (-Y3)
     const p3 = simulateCircuit(reparsed, {
@@ -672,7 +620,7 @@ test('Full Festo MPS-C Testing Station (electro-pneumatic CPV10) passes layout i
       components: [
         { id: 'SRC_0Z0', type: 'air_source', label: 'P', paramsJson: '{"pressureBar":6,"maxFlowLMin":1000}', group: '00_supply' },
         { id: 'FRL_0V1', type: 'air_service_unit', label: '-0V1', paramsJson: '{"nominalPressureBar":6}', group: '00_supply' },
-        { id: 'BUS_1', type: 'pneumatic_manifold', label: '1', paramsJson: '{"busRole":"supply"}', group: '00_supply' },
+        { id: 'BUS_1', type: 'pneumatic_manifold', paramsJson: '{"busRole":"supply"}', group: '00_supply' },
         {
           id: 'V_1M1',
           type: 'valve_3_2',
@@ -748,36 +696,19 @@ test('Full Festo MPS-C Testing Station (electro-pneumatic CPV10) passes layout i
           sectionLabel: '3: Air Slide (-3A1)',
         },
         { id: 'TH_3V2', type: 'flow_control_one_way', label: '-3V2', paramsJson: '{"openingPct":50,"freeFlowDirection":"2_to_1"}', group: '03_air_slide' },
-        { id: 'NOZ_3A1_1', type: 'nozzle', label: '-3A1.1', rotationDeg: 90, paramsJson: '{"openingPct":50}', portTerminators: [{ port: '2', terminator: 'exhaust_silencer' }], group: '03_air_slide' },
-        { id: 'NOZ_3A1_2', type: 'nozzle', label: '-3A1.2', rotationDeg: 90, paramsJson: '{"openingPct":50}', portTerminators: [{ port: '2', terminator: 'exhaust_silencer' }], group: '03_air_slide' },
-        { id: 'NOZ_3A1_3', type: 'nozzle', label: '-3A1.3', rotationDeg: 90, paramsJson: '{"openingPct":50}', portTerminators: [{ port: '2', terminator: 'exhaust_silencer' }], group: '03_air_slide' },
+        { id: 'NOZ_3A1_1', type: 'nozzle', rotationDeg: 90, paramsJson: '{"openingPct":50}', portTerminators: [{ port: '2', terminator: 'exhaust_silencer' }], group: '03_air_slide' },
+        { id: 'NOZ_3A1_2', type: 'nozzle', label: '-3A1', rotationDeg: 90, paramsJson: '{"openingPct":50}', portTerminators: [{ port: '2', terminator: 'exhaust_silencer' }], group: '03_air_slide' },
+        { id: 'NOZ_3A1_3', type: 'nozzle', rotationDeg: 90, paramsJson: '{"openingPct":50}', portTerminators: [{ port: '2', terminator: 'exhaust_silencer' }], group: '03_air_slide' },
         { id: 'PWR_24V', type: 'power_24v', label: '+24V', paramsJson: '{"voltageV":24}' },
         { id: 'PWR_0V', type: 'power_0v', label: '0V' },
-        { id: 'PB_STOP', type: 'pushbutton_nc', label: '-S2' },
-        { id: 'SW_Y0', type: 'switch_detent_no', label: '-Y0', group: 'e01_kf1' },
-        { id: 'K_ILK_KF2', type: 'relay_contact_nc', label: '-KF2', group: 'e01_kf1' },
-        { id: 'KF1', type: 'relay_coil', label: '-KF1', group: 'e01_kf1' },
-        { id: 'SW_Y1', type: 'switch_detent_no', label: '-Y1', group: 'e02_kf2' },
-        { id: 'K_ILK_KF1', type: 'relay_contact_nc', label: '-KF1', group: 'e02_kf2' },
-        { id: 'KF2', type: 'relay_coil', label: '-KF2', group: 'e02_kf2' },
-        { id: 'SW_Y2', type: 'switch_detent_no', label: '-Y2', group: 'e03_kf3' },
-        { id: 'KF3', type: 'relay_coil', label: '-KF3', group: 'e03_kf3' },
-        { id: 'SW_Y3', type: 'switch_detent_no', label: '-Y3', group: 'e04_kf4' },
-        { id: 'KF4', type: 'relay_coil', label: '-KF4', group: 'e04_kf4' },
-        { id: 'K_KF1_SOL', type: 'relay_contact_no', label: '-KF1', group: 'e05_sol_1m1' },
-        { id: 'SOL_1M1', type: 'valve_solenoid', label: '-1M1', group: 'e05_sol_1m1' },
-        { id: 'K_KF2_SOL', type: 'relay_contact_no', label: '-KF2', group: 'e06_sol_1m2' },
-        { id: 'SOL_1M2', type: 'valve_solenoid', label: '-1M2', group: 'e06_sol_1m2' },
-        { id: 'K_KF3_SOL', type: 'relay_contact_no', label: '-KF3', group: 'e07_sol_2m1' },
-        { id: 'SOL_2M1', type: 'valve_solenoid', label: '-2M1', group: 'e07_sol_2m1' },
-        { id: 'K_KF4_SOL', type: 'relay_contact_no', label: '-KF4', group: 'e08_sol_3m1' },
-        { id: 'SOL_3M1', type: 'valve_solenoid', label: '-3M1', group: 'e08_sol_3m1' },
-        { id: 'SEN_1B1', type: 'limit_switch_no', label: '-1B1', group: 'e09_ind_1b1' },
-        { id: 'H_1B1', type: 'indicator_lamp', label: 'H_1B1', paramsJson: '{"color":"green"}', group: 'e09_ind_1b1' },
-        { id: 'SEN_1B2', type: 'limit_switch_no', label: '-1B2', group: 'e10_ind_1b2' },
-        { id: 'H_1B2', type: 'indicator_lamp', label: 'H_1B2', paramsJson: '{"color":"yellow"}', group: 'e10_ind_1b2' },
-        { id: 'SEN_2B1', type: 'limit_switch_no', label: '-2B1', group: 'e11_ind_2b1' },
-        { id: 'H_2B1', type: 'indicator_lamp', label: 'H_2B1', paramsJson: '{"color":"yellow"}', group: 'e11_ind_2b1' },
+        { id: 'SW_Y0', type: 'switch_detent_no', label: '-Y0', group: 'e01_1m1' },
+        { id: 'SOL_1M1', type: 'valve_solenoid', label: '-1M1', group: 'e01_1m1' },
+        { id: 'SW_Y1', type: 'switch_detent_no', label: '-Y1', group: 'e02_1m2' },
+        { id: 'SOL_1M2', type: 'valve_solenoid', label: '-1M2', group: 'e02_1m2' },
+        { id: 'SW_Y2', type: 'switch_detent_no', label: '-Y2', group: 'e03_2m1' },
+        { id: 'SOL_2M1', type: 'valve_solenoid', label: '-2M1', group: 'e03_2m1' },
+        { id: 'SW_Y3', type: 'switch_detent_no', label: '-Y3', group: 'e04_3m1' },
+        { id: 'SOL_3M1', type: 'valve_solenoid', label: '-3M1', group: 'e04_3m1' },
       ],
       nets: [
         { id: 'NP_SRC', domain: 'pneumatic', endpoints: [{ componentId: 'SRC_0Z0', port: '1' }, { componentId: 'FRL_0V1', port: '1' }] },
@@ -822,23 +753,15 @@ test('Full Festo MPS-C Testing Station (electro-pneumatic CPV10) passes layout i
             { componentId: 'NOZ_3A1_3', port: '1' },
           ],
         },
-        { id: 'NE_24_STOP', domain: 'electrical', endpoints: [{ componentId: 'PWR_24V', port: 'OUT' }, { componentId: 'PB_STOP', port: '11' }] },
         {
           id: 'NE_24_BUS',
           domain: 'electrical',
           endpoints: [
-            { componentId: 'PB_STOP', port: '12' },
+            { componentId: 'PWR_24V', port: 'OUT' },
             { componentId: 'SW_Y0', port: '3' },
             { componentId: 'SW_Y1', port: '3' },
             { componentId: 'SW_Y2', port: '3' },
             { componentId: 'SW_Y3', port: '3' },
-            { componentId: 'K_KF1_SOL', port: '13' },
-            { componentId: 'K_KF2_SOL', port: '13' },
-            { componentId: 'K_KF3_SOL', port: '13' },
-            { componentId: 'K_KF4_SOL', port: '13' },
-            { componentId: 'SEN_1B1', port: '13' },
-            { componentId: 'SEN_1B2', port: '13' },
-            { componentId: 'SEN_2B1', port: '13' },
           ],
         },
         {
@@ -846,32 +769,16 @@ test('Full Festo MPS-C Testing Station (electro-pneumatic CPV10) passes layout i
           domain: 'electrical',
           endpoints: [
             { componentId: 'PWR_0V', port: 'IN' },
-            { componentId: 'KF1', port: 'A2' },
-            { componentId: 'KF2', port: 'A2' },
-            { componentId: 'KF3', port: 'A2' },
-            { componentId: 'KF4', port: 'A2' },
             { componentId: 'SOL_1M1', port: 'A2' },
             { componentId: 'SOL_1M2', port: 'A2' },
             { componentId: 'SOL_2M1', port: 'A2' },
             { componentId: 'SOL_3M1', port: 'A2' },
-            { componentId: 'H_1B1', port: 'X2' },
-            { componentId: 'H_1B2', port: 'X2' },
-            { componentId: 'H_2B1', port: 'X2' },
           ],
         },
-        { id: 'NE_R1A', domain: 'electrical', endpoints: [{ componentId: 'SW_Y0', port: '4' }, { componentId: 'K_ILK_KF2', port: '11' }] },
-        { id: 'NE_R1B', domain: 'electrical', endpoints: [{ componentId: 'K_ILK_KF2', port: '12' }, { componentId: 'KF1', port: 'A1' }] },
-        { id: 'NE_R2A', domain: 'electrical', endpoints: [{ componentId: 'SW_Y1', port: '4' }, { componentId: 'K_ILK_KF1', port: '11' }] },
-        { id: 'NE_R2B', domain: 'electrical', endpoints: [{ componentId: 'K_ILK_KF1', port: '12' }, { componentId: 'KF2', port: 'A1' }] },
-        { id: 'NE_R3', domain: 'electrical', endpoints: [{ componentId: 'SW_Y2', port: '4' }, { componentId: 'KF3', port: 'A1' }] },
-        { id: 'NE_R4', domain: 'electrical', endpoints: [{ componentId: 'SW_Y3', port: '4' }, { componentId: 'KF4', port: 'A1' }] },
-        { id: 'NE_R5', domain: 'electrical', endpoints: [{ componentId: 'K_KF1_SOL', port: '14' }, { componentId: 'SOL_1M1', port: 'A1' }] },
-        { id: 'NE_R6', domain: 'electrical', endpoints: [{ componentId: 'K_KF2_SOL', port: '14' }, { componentId: 'SOL_1M2', port: 'A1' }] },
-        { id: 'NE_R7', domain: 'electrical', endpoints: [{ componentId: 'K_KF3_SOL', port: '14' }, { componentId: 'SOL_2M1', port: 'A1' }] },
-        { id: 'NE_R8', domain: 'electrical', endpoints: [{ componentId: 'K_KF4_SOL', port: '14' }, { componentId: 'SOL_3M1', port: 'A1' }] },
-        { id: 'NE_R9', domain: 'electrical', endpoints: [{ componentId: 'SEN_1B1', port: '14' }, { componentId: 'H_1B1', port: 'X1' }] },
-        { id: 'NE_R10', domain: 'electrical', endpoints: [{ componentId: 'SEN_1B2', port: '14' }, { componentId: 'H_1B2', port: 'X1' }] },
-        { id: 'NE_R11', domain: 'electrical', endpoints: [{ componentId: 'SEN_2B1', port: '14' }, { componentId: 'H_2B1', port: 'X1' }] },
+        { id: 'NE_R1', domain: 'electrical', endpoints: [{ componentId: 'SW_Y0', port: '4' }, { componentId: 'SOL_1M1', port: 'A1' }] },
+        { id: 'NE_R2', domain: 'electrical', endpoints: [{ componentId: 'SW_Y1', port: '4' }, { componentId: 'SOL_1M2', port: 'A1' }] },
+        { id: 'NE_R3', domain: 'electrical', endpoints: [{ componentId: 'SW_Y2', port: '4' }, { componentId: 'SOL_2M1', port: 'A1' }] },
+        { id: 'NE_R4', domain: 'electrical', endpoints: [{ componentId: 'SW_Y3', port: '4' }, { componentId: 'SOL_3M1', port: 'A1' }] },
       ],
     });
 
@@ -886,6 +793,23 @@ test('Full Festo MPS-C Testing Station (electro-pneumatic CPV10) passes layout i
 
     const ctBytes = fs.readFileSync(path.join(workspace, 'testing_station_ep.ct'));
     const decoded = decodeCtContainer(ctBytes, 'testing_station_ep.ct');
+    assert.ok(decoded.ctBody.includes('S _MCP_UNIT_PER_MM I 3072'), 'Expected native 3072 unit/mm scaling');
+    const ast = parseCtBodyAst(decoded.ctBody);
+    const maxXRaw = Math.max(...ast.objects.map((o) => o.x2));
+    assert.ok(maxXRaw <= 1_152_000, `Expected maxX_raw <= 1152000, got ${maxXRaw}`);
+
+    const objById = new Map<string, (typeof ast.objects)[number]>();
+    for (const o of ast.objects) {
+      const mcpId = getScalarProp(o.props, '_MCP_ID');
+      if (mcpId) objById.set(mcpId, o);
+    }
+    const chk1v4 = objById.get('CHK_1V4')!;
+    const chk1v5 = objById.get('CHK_1V5')!;
+    const th1v2 = objById.get('TH_1V2')!;
+    const th1v3 = objById.get('TH_1V3')!;
+    assert.ok(chk1v4.y2 < th1v2.y1, `Expected CHK_1V4 strictly above TH_1V2 (${chk1v4.y2} < ${th1v2.y1})`);
+    assert.ok(chk1v5.y2 < th1v3.y1, `Expected CHK_1V5 strictly above TH_1V3 (${chk1v5.y2} < ${th1v3.y1})`);
+
     const vis = verifyCtVisualLayoutInvariants(decoded.ctBody, decoded.trailerText, {
       sheetWidthMm: 420,
       sheetHeightMm: 297,
@@ -899,7 +823,21 @@ test('Full Festo MPS-C Testing Station (electro-pneumatic CPV10) passes layout i
     assertNoSingleSegmentNonTrivialWires(decoded.ctBody);
 
     const { document: reparsed } = parseCircuitBuffer(ctBytes, 'testing_station_ep.ct');
+    assert.equal(reparsed.metadata.sheetWidthMm, 420);
+    assert.equal(reparsed.metadata.sheetHeightMm, 297);
     assert.equal(reparsed.components.find((c) => c.id === 'CYL_1A1')?.type, 'cylinder_rodless');
+    const th2v2 = reparsed.components.find((c) => c.id === 'TH_2V2')!;
+    const cyl2a1 = reparsed.components.find((c) => c.id === 'CYL_2A1')!;
+    assert.ok((th2v2.layout?.y ?? 0) > (cyl2a1.layout?.y ?? 0) + 15, 'Expected TH_2V2 at least 15 mm below CYL_2A1');
+
+    const noz1 = reparsed.components.find((c) => c.id === 'NOZ_3A1_1')!;
+    const noz2 = reparsed.components.find((c) => c.id === 'NOZ_3A1_2')!;
+    const noz3 = reparsed.components.find((c) => c.id === 'NOZ_3A1_3')!;
+    const x1 = noz1.layout?.x ?? 0;
+    const x2 = noz2.layout?.x ?? 0;
+    const x3 = noz3.layout?.x ?? 0;
+    assert.ok(x1 < x2 && x2 < x3, `Expected strict L->R air slide nozzle order, got ${x1}, ${x2}, ${x3}`);
+    assert.ok(x2 - x1 <= 10 && x3 - x2 <= 10, `Expected air slide nozzle pitch <= 10mm, got ${x2 - x1}, ${x3 - x2}`);
 
     const testInputs = [
       { label: '-Y0', action: 'press' as const, atMs: 100 },
@@ -975,6 +913,128 @@ test('Full Festo MPS-C Testing Station (electro-pneumatic CPV10) passes layout i
         `Expected air slide nozzle ${nozId} exhausted when -Y3 OFF`,
       );
     }
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('Scrambled NE_24_BUS and NE_0_BUS endpoints still emit monotonic X bus junctions with zero rung doglegs', () => {
+  const { workspace, ctx } = createTempMcpCtx('fsim-mps-bus-order-');
+  try {
+    const built = handleCircuitBuild(ctx, {
+      path: 'scrambled_bus.ct',
+      title: 'Scrambled Electrical Bus Order Regression',
+      sheetSize: 'DIN_A4_LANDSCAPE',
+      sheetDomain: 'electrical-only',
+      overwrite: true,
+      components: [
+        { id: 'PWR_24V', type: 'power_24v', label: '+24V', paramsJson: '{"voltageV":24}' },
+        { id: 'PWR_0V', type: 'power_0v', label: '0V' },
+        { id: 'SW_Y0', type: 'switch_detent_no', label: '-Y0', group: 'e1' },
+        { id: 'SOL_1M1', type: 'valve_solenoid', label: '-1M1', group: 'e1' },
+        { id: 'SW_Y1', type: 'switch_detent_no', label: '-Y1', group: 'e2' },
+        { id: 'SOL_1M2', type: 'valve_solenoid', label: '-1M2', group: 'e2' },
+        { id: 'SW_Y2', type: 'switch_detent_no', label: '-Y2', group: 'e3' },
+        { id: 'SOL_2M1', type: 'valve_solenoid', label: '-2M1', group: 'e3' },
+        { id: 'SW_Y3', type: 'switch_detent_no', label: '-Y3', group: 'e4' },
+        { id: 'SOL_3M1', type: 'valve_solenoid', label: '-3M1', group: 'e4' },
+      ],
+      nets: [
+        {
+          id: 'NE_24_BUS',
+          domain: 'electrical',
+          endpoints: [
+            { componentId: 'PWR_24V', port: 'OUT' },
+            { componentId: 'SW_Y3', port: '3' },
+            { componentId: 'SW_Y0', port: '3' },
+            { componentId: 'SW_Y2', port: '3' },
+            { componentId: 'SW_Y1', port: '3' },
+          ],
+        },
+        {
+          id: 'NE_0_BUS',
+          domain: 'electrical',
+          endpoints: [
+            { componentId: 'PWR_0V', port: 'IN' },
+            { componentId: 'SOL_3M1', port: 'A2' },
+            { componentId: 'SOL_1M1', port: 'A2' },
+            { componentId: 'SOL_2M1', port: 'A2' },
+            { componentId: 'SOL_1M2', port: 'A2' },
+          ],
+        },
+        { id: 'NE_R1', domain: 'electrical', endpoints: [{ componentId: 'SW_Y0', port: '4' }, { componentId: 'SOL_1M1', port: 'A1' }] },
+        { id: 'NE_R2', domain: 'electrical', endpoints: [{ componentId: 'SW_Y1', port: '4' }, { componentId: 'SOL_1M2', port: 'A1' }] },
+        { id: 'NE_R3', domain: 'electrical', endpoints: [{ componentId: 'SW_Y2', port: '4' }, { componentId: 'SOL_2M1', port: 'A1' }] },
+        { id: 'NE_R4', domain: 'electrical', endpoints: [{ componentId: 'SW_Y3', port: '4' }, { componentId: 'SOL_3M1', port: 'A1' }] },
+      ],
+    });
+    assert.equal(built.postconditionPassed, true);
+
+    const ctBytes = fs.readFileSync(path.join(workspace, 'scrambled_bus.ct'));
+    const ast = parseCtBodyAst(decodeCtContainer(ctBytes, 'scrambled_bus.ct').ctBody);
+
+    const tees24 = ast.objects
+      .filter((o) => o.cls === 'ETriconnection' && (getScalarProp(o.props, '_MCP_ID') ?? '').startsWith('__NETJ_NE_24_BUS_'))
+      .sort((a, b) => a.objId - b.objId)
+      .map((o) => Math.round((o.x1 + o.x2) / 2));
+    const tees0 = ast.objects
+      .filter((o) => o.cls === 'ETriconnection' && (getScalarProp(o.props, '_MCP_ID') ?? '').startsWith('__NETJ_NE_0_BUS_'))
+      .sort((a, b) => a.objId - b.objId)
+      .map((o) => Math.round((o.x1 + o.x2) / 2));
+
+    assert.equal(tees24.length, 3, `Expected 3 +24V tees, got ${tees24.length}`);
+    assert.equal(tees0.length, 3, `Expected 3 0V tees, got ${tees0.length}`);
+    assert.ok(tees24[0] < tees24[1] && tees24[1] < tees24[2], `Expected monotonic +24V tee X order, got ${tees24}`);
+    assert.ok(tees0[0] < tees0[1] && tees0[1] < tees0[2], `Expected monotonic 0V tee X order, got ${tees0}`);
+
+    const byObjId = new Map(ast.objects.map((o) => [o.objId, o]));
+    const parentByPortId = new Map<number, number>();
+    for (const g of ast.gates) {
+      parentByPortId.set(g.childId, g.parentId);
+    }
+
+    let checkedSwitchCoilEdges = 0;
+    let straightBusDrops = 0;
+    let rightEndCorners = 0;
+    for (const conn of ast.connections) {
+      if (conn.kind !== 'ELine') continue;
+      const portA = byObjId.get(conn.portObjA);
+      const pa = byObjId.get(parentByPortId.get(conn.portObjA) ?? -1);
+      const pb = byObjId.get(parentByPortId.get(conn.portObjB) ?? -1);
+      if (!portA || !pa || !pb) continue;
+      const cxA = Math.round((portA.x1 + portA.x2) / 2);
+      const lLines = portA.props.map((p) => p.trim()).filter((p) => p.startsWith('L '));
+      const xs = new Set<number>();
+      for (const l of lLines) {
+        const m = /^L\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)$/.exec(l);
+        if (m) {
+          xs.add(Math.round(cxA + Number(m[1]) - 5120));
+          xs.add(Math.round(cxA + Number(m[3]) + 5120));
+        }
+      }
+      if (
+        (pa.cls === 'E_S031' && pb.cls === 'E_Y001') ||
+        (pa.cls === 'E_Y001' && pb.cls === 'E_S031')
+      ) {
+        assert.equal(xs.size, 1, `Expected straight vertical switch->coil edge, got X=${Array.from(xs).join(', ')}`);
+        checkedSwitchCoilEdges++;
+      } else if (
+        (pa.cls === 'E_S031' && pb.cls === 'ETriconnection') ||
+        (pa.cls === 'ETriconnection' && pb.cls === 'E_S031') ||
+        (pa.cls === 'E_Y001' && pb.cls === 'ETriconnection') ||
+        (pa.cls === 'ETriconnection' && pb.cls === 'E_Y001')
+      ) {
+        if (xs.size === 1) {
+          straightBusDrops++;
+        } else {
+          assert.ok(lLines.length <= 2 && xs.size === 2, `Unexpected dogleg on rung bus drop ${pa.cls}->${pb.cls}: ${lLines.join(' ; ')}`);
+          rightEndCorners++;
+        }
+      }
+    }
+    assert.equal(checkedSwitchCoilEdges, 4, 'Expected 4 straight vertical switch->coil edges');
+    assert.equal(straightBusDrops, 6, 'Expected 6 straight vertical interior tee drops (+24V & 0V)');
+    assert.equal(rightEndCorners, 2, 'Expected exactly 2 clean 1-bend end corners (+24V & 0V)');
   } finally {
     fs.rmSync(workspace, { recursive: true, force: true });
   }

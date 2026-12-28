@@ -52,8 +52,8 @@ export function computePistonRodBoxMm(
     comp.mirror ?? comp.layout?.mirror,
     comp.flipped ?? comp.layout?.flipped,
   );
-  const c1 = transformPoint(baseW, mid - 0.9, baseW, baseH, rot, flip);
-  const c2 = transformPoint(baseW + 4 + fraction * 8, mid + 0.9, baseW, baseH, rot, flip);
+  const c1 = transformPoint(baseW, mid - 2.2, baseW, baseH, rot, flip);
+  const c2 = transformPoint(baseW + 12 + fraction * 12, mid + 2.2, baseW, baseH, rot, flip);
   return {
     x: originX + Math.min(c1.x, c2.x),
     y: originY + Math.min(c1.y, c2.y),

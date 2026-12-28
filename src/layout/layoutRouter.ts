@@ -285,9 +285,9 @@ export function autoLayoutCircuit(
   if (shouldTryStackedAlignedPneu) {
     const tempDoc: CircuitDocument = { ...normalizedDoc, components };
     if (
-      alignBranches(tempDoc, targetSheetWidthMm, 182, {
+      alignBranches(tempDoc, targetSheetWidthMm, 192, {
         pneumaticSubgraphOnly: true,
-        compactHeightMm: 182,
+        compactHeightMm: 192,
       })
     ) {
       for (const comp of pneuUnplaced) {
@@ -999,6 +999,7 @@ export function autoLayoutCircuit(
   for (const list of elecLayers.values()) {
     allElecComps.push(...list);
   }
+  const portAlignedElecIds = new Set<string>();
 
   if (allElecComps.length > 0) {
     const elecSet = new Set(allElecComps.map((c) => c.id));
@@ -1139,7 +1140,15 @@ export function autoLayoutCircuit(
     }
 
     const rungCount = Math.max(1, rungMembers.length);
-    const leftRailReserve = stackElecBelowPneu && (power24Comps.length > 0 || estopIds.size > 0) ? 25 : 0;
+    const hasEstopOnRail = estopIds.size > 0;
+    const hasPowerRailOnLeft = power24Comps.length > 0 || power0Comps.length > 0;
+    const leftRailReserve = stackElecBelowPneu
+      ? hasEstopOnRail
+        ? 32
+        : 24
+      : !hasEstopOnRail && hasPowerRailOnLeft
+        ? 24
+        : 0;
     const rungStartX = snap(elecOriginX + leftRailReserve);
     let maxRungCompW = 14;
     let maxLogicStack = 0;
@@ -1159,27 +1168,30 @@ export function autoLayoutCircuit(
 
     const availW = stackElecBelowPneu
       ? Math.max(240, maxPrintableRightMm - rungStartX)
-      : Math.max(120, Math.max(maxPrintableRightMm, elecOriginX + Math.min(rungCount, 12) * snap(Math.max(spaced ? 40 : 25, maxRungCompW + MIN_CLEARANCE_MM + GRID_MM))) - elecOriginX);
+      : Math.max(120, Math.max(maxPrintableRightMm, rungStartX + Math.min(rungCount, 12) * snap(Math.max(spaced ? 40 : 25, maxRungCompW + MIN_CLEARANCE_MM + GRID_MM))) - rungStartX);
     const minSafeColPitch = snap(Math.max(spaced ? 40 : 25, maxRungCompW + MIN_CLEARANCE_MM + GRID_MM));
     const singleRowVarW = rungWidths.reduce((a, b) => a + b, 0);
-    const useVarSingleRow = stackElecBelowPneu && singleRowVarW <= availW + 8;
+    const useVarSingleRow = stackElecBelowPneu && rungCount > 8 && singleRowVarW <= availW + 8;
     const maxRungsPerRow = useVarSingleRow
       ? rungCount
       : rungCount > 14
         ? Math.max(8, Math.floor(availW / minSafeColPitch))
         : rungCount;
+    const maxCompactPitch = stackElecBelowPneu && rungCount <= 8 ? 45 : 35;
     const colPitch = Math.max(
       minSafeColPitch,
-      Math.min(35, snap(Math.floor(availW / Math.max(1, Math.min(rungCount, maxRungsPerRow))))),
+      Math.min(maxCompactPitch, snap(Math.floor(availW / Math.max(1, Math.min(rungCount, maxRungsPerRow))))),
     );
 
     const rail24Y = snap(elecLayerY[10]);
-    const bus24Y = snap(stackElecBelowPneu ? rail24Y + 15 : rail24Y + 20);
-    const topLogicY = snap(stackElecBelowPneu ? bus24Y + 15 : bus24Y + 20);
+    const bus24Y = hasEstopOnRail
+      ? snap(stackElecBelowPneu ? rail24Y + 14 : rail24Y + 20)
+      : rail24Y;
+    const topLogicY = snap(stackElecBelowPneu ? bus24Y + (hasEstopOnRail ? 15 : 16) : bus24Y + 20);
     const safeStepY = spaced ? 30 : stackElecBelowPneu ? 20 : 25;
     const rowSpanY = Math.max(stackElecBelowPneu ? 88 : 115, Math.max(1, maxLogicStack) * safeStepY + (stackElecBelowPneu ? 40 : 55));
     const firstLoadY = stackElecBelowPneu
-      ? snap(topLogicY + Math.max(1, maxLogicStack) * safeStepY + 8)
+      ? snap(topLogicY + Math.max(1, maxLogicStack) * safeStepY + (maxLogicStack <= 1 && !hasEstopOnRail ? 6 : 8))
       : Math.max(snap(elecLayerY[13]), snap(topLogicY + Math.max(1, maxLogicStack) * safeStepY + 10));
 
     const colXByRung: number[] = [];
@@ -1199,7 +1211,8 @@ export function autoLayoutCircuit(
     for (const p24 of power24Comps) {
       const { w } = getRotatedDimensions(p24);
       p24.layout = { x: snap(topCursorX), y: rail24Y, rotationDeg: getEffectiveRotationDeg(p24) };
-      if (!stackElecBelowPneu) topCursorX = snap(p24.layout.x + w + 15);
+      portAlignedElecIds.add(p24.id);
+      if (!stackElecBelowPneu || !hasEstopOnRail) topCursorX = snap(p24.layout.x + w + 15);
     }
     let estopOffsetY = rail24Y;
     for (const eid of estopIds) {
@@ -1216,6 +1229,15 @@ export function autoLayoutCircuit(
       }
     }
 
+    const getVerticalPinOffsetX = (comp: ComponentNode): number => {
+      const proto = getFluidSim45Prototype(comp.type);
+      const topGate =
+        proto?.gates.find((g) => g.normal === 'N') ??
+        proto?.gates.find((g) => ['A1', 'X1', '3', '13', '11', '1'].includes(g.portName ?? '')) ??
+        proto?.gates[0];
+      return topGate ? getEffectivePortOffset(comp, topGate.portName ?? '').x : getRotatedDimensions(comp).w / 2;
+    };
+
     let maxLoadY = firstLoadY;
     for (let r = 0; r < rungMembers.length; r++) {
       const bankIdx = Math.floor(r / maxRungsPerRow);
@@ -1230,76 +1252,185 @@ export function autoLayoutCircuit(
         .filter((m) => !LOAD_TYPES.has(m.type))
         .sort((a, b) => (depthFromLoad.get(b.id) ?? 0) - (depthFromLoad.get(a.id) ?? 0) || naturalCompare(a.id, b.id));
       const hasPeConverter = logicInRung.some((m) => m.type === 'pressure_converter_pe');
+      const hasCounter = members.some((m) => m.type === 'electrical_counter');
+      const alignVerticalByPort = !hasPeConverter && !hasCounter;
+      const rungAxisX = colLeftX + 10;
       const loadX = hasPeConverter ? snap(colLeftX + 30) : colLeftX;
 
       for (const lc of loadsInRung) {
+        const lx = alignVerticalByPort ? Number((rungAxisX - getVerticalPinOffsetX(lc)).toFixed(2)) : loadX;
         lc.layout = {
-          x: loadX,
+          x: lx,
           y: bankLoadY,
           rotationDeg: getEffectiveRotationDeg(lc),
         };
+        if (alignVerticalByPort) portAlignedElecIds.add(lc.id);
       }
 
       const count = logicInRung.length;
       if (count > 0) {
         for (let i = 0; i < count; i++) {
           const comp = logicInRung[i];
+          const canPortAlign =
+            alignVerticalByPort &&
+            comp.type !== 'relay_contact_changeover' &&
+            comp.type !== 'switch_detent_changeover' &&
+            comp.type !== 'pushbutton_changeover';
+          const cx = canPortAlign ? Number((rungAxisX - getVerticalPinOffsetX(comp)).toFixed(2)) : colLeftX;
           const y =
             count === 1
-              ? snap(bankTopY + Math.floor((bankLoadY - bankTopY) * 0.4))
+              ? snap(bankTopY + Math.floor((bankLoadY - bankTopY) * 0.35))
               : snap(bankTopY + i * safeStepY);
           comp.layout = {
-            x: colLeftX,
+            x: cx,
             y: Math.min(bankLoadY - 18, y),
             rotationDeg: getEffectiveRotationDeg(comp),
           };
+          if (canPortAlign) portAlignedElecIds.add(comp.id);
         }
       }
     }
 
-    const rail0Y = snap(maxLoadY + (stackElecBelowPneu ? 20 : 30));
+    const rail0Y = snap(maxLoadY + (stackElecBelowPneu ? (maxLogicStack <= 1 ? 20 : 22) : 30));
 
-    // Align bus24Ids and bus0Ids junctions along flat horizontal rails directly over/under their rung members
-    const placeBusJunctionsAligned = (ids: Set<string>, yPos: number, startX: number): void => {
-      const items: Array<{ comp: ComponentNode; desiredX: number }> = [];
-      let fallbackX = startX;
-      for (const bid of ids) {
-        const bc = compById.get(bid);
-        if (!bc) continue;
-        let sumX = 0;
-        let cnt = 0;
-        for (const e of normalizedDoc.connections) {
-          if (e.from.componentId !== bid && e.to.componentId !== bid) continue;
-          const peerId = e.from.componentId === bid ? e.to.componentId : e.from.componentId;
-          const peerPort = e.from.componentId === bid ? e.to.port : e.from.port;
-          const nc = compById.get(peerId);
-          if (nc?.layout && !ids.has(peerId)) {
-            sumX += nc.layout.x + getEffectivePortOffset(nc, peerPort).x;
-            cnt++;
+    // Align and monotonically reorder bus24Ids & bus0Ids junction chains left-to-right so bus rails stay laser-flat
+    const placeAndReorderBusJunctions = (ids: Set<string>, railY: number, minStartX: number): void => {
+      if (ids.size === 0) return;
+      const handled = new Set<string>();
+      const jCompList = Array.from(ids)
+        .map((id) => compById.get(id))
+        .filter((c): c is ComponentNode => Boolean(c));
+      const jAdj = new Map<string, string[]>();
+      for (const e of normalizedDoc.connections) {
+        if (ids.has(e.from.componentId) && ids.has(e.to.componentId)) {
+          const lf = jAdj.get(e.from.componentId) ?? [];
+          lf.push(e.to.componentId);
+          jAdj.set(e.from.componentId, lf);
+          const lt = jAdj.get(e.to.componentId) ?? [];
+          lt.push(e.from.componentId);
+          jAdj.set(e.to.componentId, lt);
+        }
+      }
+
+      for (const seed of jCompList) {
+        if (handled.has(seed.id)) continue;
+        const compJNodes: ComponentNode[] = [];
+        const q = [seed];
+        handled.add(seed.id);
+        while (q.length > 0) {
+          const cur = q.shift()!;
+          compJNodes.push(cur);
+          for (const nid of jAdj.get(cur.id) ?? []) {
+            if (!handled.has(nid)) {
+              const nc = compById.get(nid);
+              if (nc) {
+                handled.add(nid);
+                q.push(nc);
+              }
+            }
           }
         }
-        items.push({ comp: bc, desiredX: cnt > 0 ? sumX / cnt : fallbackX });
-        fallbackX += 20;
-      }
-      items.sort((a, b) => a.desiredX - b.desiredX || naturalCompare(a.comp.id, b.comp.id));
-      let curMinX = startX;
-      for (const item of items) {
-        const { w } = getRotatedDimensions(item.comp);
-        const px = snap(Math.max(curMinX, item.desiredX - w / 2));
-        item.comp.layout = { x: px, y: yPos, rotationDeg: getEffectiveRotationDeg(item.comp) };
-        curMinX = px + w + MIN_CLEARANCE_MM;
+        compJNodes.sort((a, b) => naturalCompare(a.id, b.id));
+        const compJSet = new Set(compJNodes.map((n) => n.id));
+        const internalEdges = normalizedDoc.connections.filter(
+          (e) => compJSet.has(e.from.componentId) && compJSet.has(e.to.componentId),
+        );
+        const extItems = normalizedDoc.connections
+          .filter((e) => compJSet.has(e.from.componentId) !== compJSet.has(e.to.componentId))
+          .map((e) => {
+            const jIsFrom = compJSet.has(e.from.componentId);
+            const extRef = jIsFrom ? e.to : e.from;
+            const extComp = compById.get(extRef.componentId);
+            const worldX = extComp?.layout
+              ? extComp.layout.x + getEffectivePortOffset(extComp, extRef.port).x
+              : minStartX;
+            const worldY = extComp?.layout?.y ?? railY;
+            const isSupplyRoot = Boolean(
+              extComp &&
+                (extComp.type === 'power_24v' ||
+                  extComp.type === 'power_0v' ||
+                  estopIds.has(extComp.id)),
+            );
+            return { edge: e, extRef, worldX, worldY, isSupplyRoot };
+          });
+
+        if (extItems.length === compJNodes.length + 2 && internalEdges.length === compJNodes.length - 1) {
+          extItems.sort(
+            (a, b) =>
+              Number(b.isSupplyRoot) - Number(a.isSupplyRoot) ||
+              a.worldX - b.worldX ||
+              a.worldY - b.worldY ||
+              naturalCompare(a.extRef.componentId, b.extRef.componentId) ||
+              naturalCompare(a.extRef.port, b.extRef.port),
+          );
+          let curMinX = minStartX;
+          for (let idx = 0; idx < compJNodes.length; idx++) {
+            const jn = compJNodes[idx];
+            const { w } = getRotatedDimensions(jn);
+            const tapWorldX = extItems[idx + 1].worldX;
+            const px = Number(Math.max(curMinX, tapWorldX - w / 2).toFixed(2));
+            jn.layout = { x: px, y: railY, rotationDeg: getEffectiveRotationDeg(jn) };
+            portAlignedElecIds.add(jn.id);
+            curMinX = px + w + MIN_CLEARANCE_MM;
+          }
+
+          // Rewrite junction edges cleanly left-to-right and sync matching net.endpoints
+          extItems[0].edge.from = { ...extItems[0].extRef };
+          extItems[0].edge.to = { componentId: compJNodes[0].id, port: '1' };
+          for (let idx = 0; idx < compJNodes.length; idx++) {
+            extItems[idx + 1].edge.from = { componentId: compJNodes[idx].id, port: '3' };
+            extItems[idx + 1].edge.to = { ...extItems[idx + 1].extRef };
+          }
+          const lastExt = extItems[extItems.length - 1];
+          lastExt.edge.from = { componentId: compJNodes[compJNodes.length - 1].id, port: '2' };
+          lastExt.edge.to = { ...lastExt.extRef };
+          for (let idx = 0; idx < compJNodes.length - 1; idx++) {
+            internalEdges[idx].from = { componentId: compJNodes[idx].id, port: '2' };
+            internalEdges[idx].to = { componentId: compJNodes[idx + 1].id, port: '1' };
+          }
+
+          const netId = compJNodes[0].rawMetadata?._netId;
+          if (typeof netId === 'string' && normalizedDoc.nets) {
+            const net = normalizedDoc.nets.find((n) => n.id === netId);
+            if (net) {
+              net.endpoints = extItems.map((it) => ({
+                componentId: it.extRef.componentId,
+                port: it.extRef.port,
+              }));
+            }
+          }
+        } else {
+          // Fallback for standalone/4-port junctions without linear T-chain decomposition
+          const fallbackItems = compJNodes
+            .map((bc) => ({
+              comp: bc,
+              desiredX:
+                extItems
+                  .filter((it) => it.edge.from.componentId === bc.id || it.edge.to.componentId === bc.id)
+                  .reduce((s, it, _, arr) => s + it.worldX / arr.length, 0) || minStartX,
+            }))
+            .sort((a, b) => a.desiredX - b.desiredX || naturalCompare(a.comp.id, b.comp.id));
+          let curMinX = minStartX;
+          for (const item of fallbackItems) {
+            const { w } = getRotatedDimensions(item.comp);
+            const px = snap(Math.max(curMinX, item.desiredX - w / 2));
+            item.comp.layout = { x: px, y: railY, rotationDeg: getEffectiveRotationDeg(item.comp) };
+            curMinX = px + w + MIN_CLEARANCE_MM;
+          }
+        }
       }
     };
 
-    placeBusJunctionsAligned(bus24Ids, bus24Y, Math.max(snap(elecOriginX + 15), topCursorX));
+    placeAndReorderBusJunctions(bus24Ids, bus24Y, Math.max(snap(elecOriginX + 15), topCursorX));
 
     let botCursorX = elecOriginX;
     for (const p0 of power0Comps) {
       const { w } = getRotatedDimensions(p0);
       p0.layout = { x: snap(botCursorX), y: rail0Y, rotationDeg: getEffectiveRotationDeg(p0) };
+      portAlignedElecIds.add(p0.id);
       botCursorX = snap(p0.layout.x + w + 15);
     }
-    placeBusJunctionsAligned(bus0Ids, rail0Y, Math.max(snap(elecOriginX + 15), botCursorX));
+    placeAndReorderBusJunctions(bus0Ids, rail0Y, Math.max(snap(elecOriginX + 15), botCursorX));
   }
 
   // 2b. Clean non-overlapping grid placement for Digital / DDE / GRAFCET / Misc library blocks (layoutLayer >= 20)
@@ -1332,10 +1463,12 @@ export function autoLayoutCircuit(
     }
   }
 
-  // 3. Snap coordinates & resolve bounding-box overlaps (keeping aligned pneumatic subgraph pristine)
+  // 3. Snap coordinates & resolve bounding-box overlaps (keeping aligned pneumatic & port-aligned electrical nodes pristine)
   for (const comp of components) {
     if (!comp.layout || alignedPneuIds.has(comp.id)) continue;
-    comp.layout.x = snap(comp.layout.x);
+    if (!portAlignedElecIds.has(comp.id)) {
+      comp.layout.x = snap(comp.layout.x);
+    }
     comp.layout.y = snap(comp.layout.y);
   }
   const wrapLimitX = hasElectricalComponents && !stackElecBelowPneu ? undefined : stackElecBelowPneu ? maxPrintableRightMm : pneuMaxRightMm;
@@ -1455,6 +1588,8 @@ function resolveBoundingBoxOverlaps(
         if (i === j) continue;
         const b = boxes[j];
         if (!b.comp.layout || (a.locked && b.locked)) continue;
+        // Collapsed inline EX1/EX3 terminators sit inside port props in FluidSIM and occupy no sheet box
+        if ((a.locked && TERMINATOR_TYPES.has(a.comp.type)) || (b.locked && TERMINATOR_TYPES.has(b.comp.type))) continue;
         const overlapX =
           a.comp.layout.x + a.leftExt < b.comp.layout.x + b.rightExt + MIN_CLEARANCE_MM &&
           a.comp.layout.x + a.rightExt + MIN_CLEARANCE_MM > b.comp.layout.x + b.leftExt;
