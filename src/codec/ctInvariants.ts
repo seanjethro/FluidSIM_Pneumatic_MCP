@@ -250,6 +250,11 @@ export function verifyCtWireGeometryInvariants(
     }
   }
 
+  const portByIdx = new Map<number, CtRoutingPort>();
+  for (const p of ports) {
+    if (typeof p.objId === 'number') portByIdx.set(p.objId, p);
+  }
+
   for (const seg of allSegments) {
     const isHoriz = Math.abs(seg.ay - seg.by) <= 2;
     const isVert = Math.abs(seg.ax - seg.bx) <= 2;
@@ -270,6 +275,20 @@ export function verifyCtWireGeometryInvariants(
       const isOwnParent = obs.ownerId === pFrom || obs.ownerId === pTo;
       if (isOwnParent) {
         if (typeof obs.ownerId === 'number' && interiorParentIds.has(obs.ownerId)) continue;
+        const attachedPortIdx = pFrom === obs.ownerId ? seg.fromIdx : pTo === obs.ownerId ? seg.toIdx : undefined;
+        const ownPort = attachedPortIdx !== undefined ? portByIdx.get(attachedPortIdx) : undefined;
+        if (ownPort) {
+          const endsAtOwnPort =
+            (Math.abs(seg.ax - ownPort.cx) <= 32 && Math.abs(seg.ay - ownPort.cy) <= 32) ||
+            (Math.abs(seg.bx - ownPort.cx) <= 32 && Math.abs(seg.by - ownPort.cy) <= 32);
+          const cleanOutwardExit =
+            endsAtOwnPort &&
+            ((obs.x2 - ownPort.cx <= 768 && isHoriz && minX >= ownPort.cx - 32) ||
+              (ownPort.cx - obs.x1 <= 768 && isHoriz && maxSegX <= ownPort.cx + 32) ||
+              (obs.y2 - ownPort.cy <= 768 && isVert && minY >= ownPort.cy - 32) ||
+              (ownPort.cy - obs.y1 <= 768 && isVert && maxSegY <= ownPort.cy + 32));
+          if (cleanOutwardExit) continue;
+        }
         const ownHit = isHoriz
           ? seg.ay >= obs.y1 - 64 && seg.ay <= obs.y2 + 64 && maxSegX > obs.x1 + 64 && minX < obs.x2 - 64
           : isVert

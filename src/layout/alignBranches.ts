@@ -1,6 +1,6 @@
 import type { CircuitDocument, ComponentNode } from '../core/circuit';
 import { transformBox } from '../core/d4Transform';
-import { getFluidSim45Prototype } from '../registry/fluidsim45Registry';
+import { getCatalogComponent, getFluidSim45Prototype } from '../registry/fluidsim45Registry';
 import { symbolPort, symbolRotation, symbolSize } from '../routing/schematicGeometry';
 
 type Link = { node: ComponentNode; port: string; peerPort: string };
@@ -84,18 +84,34 @@ function nudgeMonotoneTaps(
  * power valves on Band 4, and full-width supply/exhaust rails on Band 5.
  * Never partially applies a candidate if a branch cannot fit cleanly.
  */
-export function alignBranches(doc: CircuitDocument, width: number, height: number): boolean {
-  if (
-    doc.connections.some((e) => e.domain !== 'pneumatic') ||
-    doc.components.some((c) => !getFluidSim45Prototype(c.type))
-  ) {
+export function alignBranches(
+  doc: CircuitDocument,
+  width: number,
+  height: number,
+  options?: { pneumaticSubgraphOnly?: boolean; compactHeightMm?: number },
+): boolean {
+  const pneuOnly = options?.pneumaticSubgraphOnly === true;
+  if (!pneuOnly && doc.connections.some((e) => e.domain !== 'pneumatic')) {
     return false;
   }
 
-  const nodes = structuredClone(doc.components);
+  const targetIndices: number[] = [];
+  for (let i = 0; i < doc.components.length; i++) {
+    const c = doc.components[i];
+    if (!getFluidSim45Prototype(c.type)) return false;
+    if (pneuOnly) {
+      const layer = getCatalogComponent(c.type)?.layoutLayer ?? 3;
+      if (layer >= 10) continue;
+    }
+    targetIndices.push(i);
+  }
+  if (targetIndices.length === 0) return false;
+
+  const nodes = structuredClone(targetIndices.map((idx) => doc.components[idx]));
   const byId = new Map(nodes.map((c) => [c.id, c]));
   const links = new Map(nodes.map((n) => [n, [] as Link[]]));
-  for (const e of doc.connections) {
+  const relevantEdges = pneuOnly ? doc.connections.filter((e) => e.domain === 'pneumatic') : doc.connections;
+  for (const e of relevantEdges) {
     const a = byId.get(e.from.componentId);
     const b = byId.get(e.to.componentId);
     if (!a || !b) return false;
@@ -189,12 +205,14 @@ export function alignBranches(doc: CircuitDocument, width: number, height: numbe
   const services = nodes.filter((n) => n.type === 'air_service_unit');
   if (sources.length > 1 || services.length > 1 || buses.length > 2) return false;
 
-  const isA3Tall = height >= 265;
-  const actuatorY = isA3Tall ? 54 : 38;
-  const band3Top = isA3Tall ? 92 : 66;
-  const valveY = isA3Tall ? 178 : buses.length > 0 ? 136 : 148;
-  const railSupY = isA3Tall ? 216 : Math.min(height - 34, valveY + 34);
-  const railExhY = isA3Tall ? 238 : Math.min(height - 16, railSupY + 20);
+  const compactMode = options?.compactHeightMm !== undefined && options.compactHeightMm <= 185;
+  const effH = options?.compactHeightMm ?? height;
+  const isA3Tall = !compactMode && effH >= 265;
+  const actuatorY = compactMode ? 25 : isA3Tall ? 54 : 38;
+  const band3Top = compactMode ? 41 : isA3Tall ? 92 : 66;
+  const valveY = compactMode ? 124 : isA3Tall ? 178 : buses.length > 0 ? 136 : 148;
+  const railSupY = compactMode ? 154 : isA3Tall ? 216 : Math.min(effH - 34, valveY + 34);
+  const railExhY = compactMode ? 162 : isA3Tall ? 238 : Math.min(effH - 16, railSupY + 20);
 
   // Side-branch leaf accessories hanging off a junction below an actuator (e.g. PSW_2B1 on J_VAC_2)
   const sidePeers = new Map<ComponentNode, ComponentNode>();
@@ -332,7 +350,7 @@ export function alignBranches(doc: CircuitDocument, width: number, height: numbe
         const midHeights = midIndices.map((k) => Math.max(4, ...column[k].map((n) => size(n).h)));
         const sumMidH = midHeights.reduce((a, b) => a + b, 0);
         const gap = (lowerLimitY - upperLimitY - sumMidH) / (midIndices.length + 1);
-        if (gap < 7) return false;
+        if (gap < (compactMode ? 4 : 7)) return false;
         let curBottom = lowerLimitY - gap;
         for (let m = 0; m < midIndices.length; m++) {
           const k = midIndices[m];
@@ -347,7 +365,7 @@ export function alignBranches(doc: CircuitDocument, width: number, height: numbe
         const midHeights = midSub.map((k) => Math.max(4, ...column[k].map((n) => size(n).h)));
         const sumMidH = midHeights.reduce((a, b) => a + b, 0);
         const gap = (lowerLimitY - upperLimitY - sumMidH) / (midSub.length + 1);
-        if (gap < 7) return false;
+        if (gap < (compactMode ? 4 : 7)) return false;
         let curBottom = lowerLimitY - gap;
         for (let m = 0; m < midSub.length; m++) {
           const k = midSub[m];
@@ -459,11 +477,12 @@ export function alignBranches(doc: CircuitDocument, width: number, height: numbe
           cursor += fp.totalW + VALVES_GAP_MM;
         }
       } else {
+        const inlineGap = row.some((n) => n.type === 'nozzle' || n.type === 'orifice') ? 16 : INLINE_GAP_MM;
         const spread = positions.some(
           (p, j) =>
             j > 0 &&
             p.axis - p.dx <
-              positions[j - 1].axis - positions[j - 1].dx + size(positions[j - 1].n).w + INLINE_GAP_MM,
+              positions[j - 1].axis - positions[j - 1].dx + size(positions[j - 1].n).w + inlineGap,
         );
 
         placedXs = positions.map(({ n, axis, dx }, j) => {
@@ -472,7 +491,7 @@ export function alignBranches(doc: CircuitDocument, width: number, height: numbe
         });
         // Enforce strictly non-overlapping horizontal clearance within the row
         for (let j = 1; j < placedXs.length; j++) {
-          const minNext = placedXs[j - 1] + size(positions[j - 1].n).w + INLINE_GAP_MM;
+          const minNext = placedXs[j - 1] + size(positions[j - 1].n).w + inlineGap;
           if (placedXs[j] < minNext) placedXs[j] = minNext;
         }
         const lastIdx = placedXs.length - 1;
@@ -480,7 +499,7 @@ export function alignBranches(doc: CircuitDocument, width: number, height: numbe
           const overflow = placedXs[lastIdx] + size(positions[lastIdx].n).w - (colRight - 2);
           for (let j = 0; j < placedXs.length; j++) placedXs[j] -= overflow;
           for (let j = lastIdx - 1; j >= 0; j--) {
-            const maxCur = placedXs[j + 1] - size(positions[j].n).w - INLINE_GAP_MM;
+            const maxCur = placedXs[j + 1] - size(positions[j].n).w - inlineGap;
             if (placedXs[j] > maxCur) placedXs[j] = maxCur;
           }
         }
@@ -514,13 +533,13 @@ export function alignBranches(doc: CircuitDocument, width: number, height: numbe
   const service = services[0];
   if (service) {
     const p2y = symbolPort(service, '2').y;
-    place(service, 22, railSupY - p2y);
+    place(service, 24, railSupY - p2y);
   }
   if (sources[0]) {
-    place(sources[0], service ? 8 : 16, service ? railSupY + 16 : railSupY + 8);
+    place(sources[0], service ? 8 : 16, compactMode ? railSupY + 12 : service ? railSupY + 16 : railSupY + 8);
   }
 
-  const minRailX = service ? 22 + size(service).w + 10 : sources[0] ? 16 + size(sources[0]).w + 10 : 18;
+  const minRailX = service ? 24 + size(service).w + 10 : sources[0] ? 16 + size(sources[0]).w + 10 : 18;
   const maxRailX = leftMargin + usableW;
 
   // Supply accessories (e.g. PEW_0B1 on supply bus)
@@ -616,30 +635,37 @@ export function alignBranches(doc: CircuitDocument, width: number, height: numbe
   }
 
   // Inline terminators have no separate symbol in FluidSIM; give them stable non-overlapping IR coords
-  const termBaseY = isA3Tall ? Math.min(height - 20, railExhY + 14) : height - 18;
+  const termBaseY = compactMode
+    ? Math.min(effH - 12, railExhY + 8)
+    : isA3Tall
+      ? Math.min(effH - 20, railExhY + 14)
+      : effH - 18;
   for (const [i, n] of nodes.filter(terminal).entries()) {
     if (adjacent(n).length !== 1) return false;
     place(n, Math.min(width - 20, 78 + 14 * i), termBaseY);
   }
 
+  const clearMm = compactMode ? 4 : 6;
   // Final strict bounds & pairwise clearance verification
   for (const [i, n] of nodes.entries()) {
-    if (!n.layout || n.layout.x < 6 || n.layout.y < 14 || n.layout.x + size(n).w > width - 10 || n.layout.y + size(n).h > height - 10) {
+    if (!n.layout || n.layout.x < 6 || n.layout.y < 14 || n.layout.x + size(n).w > width - 10 || n.layout.y + size(n).h > effH - 6) {
       return false;
     }
     for (const m of nodes.slice(i + 1)) {
       if (!m.layout) return false;
       if (
-        n.layout.x < m.layout.x + size(m).w + 6 &&
-        m.layout.x < n.layout.x + size(n).w + 6 &&
-        n.layout.y < m.layout.y + size(m).h + 6 &&
-        m.layout.y < n.layout.y + size(n).h + 6
+        n.layout.x < m.layout.x + size(m).w + clearMm &&
+        m.layout.x < n.layout.x + size(n).w + clearMm &&
+        n.layout.y < m.layout.y + size(m).h + clearMm &&
+        m.layout.y < n.layout.y + size(n).h + clearMm
       ) {
         return false;
       }
     }
   }
 
-  for (const [i, n] of nodes.entries()) Object.assign(doc.components[i], n);
+  for (let k = 0; k < targetIndices.length; k++) {
+    Object.assign(doc.components[targetIndices[k]], nodes[k]);
+  }
   return true;
 }

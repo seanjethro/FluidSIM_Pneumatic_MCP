@@ -373,6 +373,21 @@ export function validatePneumaticRules(
       }
     }
 
+    if (comp.type === 'pressure_switch_pew' || comp.type === 'pressure_switch_differential') {
+      const hasP1 = connectedPorts.has(vPortKey(comp.id, 'P1'));
+      const hasP2 = connectedPorts.has(vPortKey(comp.id, 'P2'));
+      if (!hasP1 && !hasP2) {
+        findings.push({
+          severity: 'error',
+          category: 'PneumaticRuleViolation',
+          code: 'OPEN_PNEUMATIC_PORT',
+          message: `Pressure switch ${comp.id} (${comp.type}) has neither P1 nor P2 connected.`,
+          offendingIds: [comp.id],
+          suggestedFix: `Connect ${comp.id}.P1 (or ${comp.id}.P2 for vacuum sensing) to the pneumatic line.`,
+        });
+      }
+    }
+
     if (def.supportsActuationConfig) {
       const leftPilotPort = comp.type === 'valve_3_2' || comp.type === 'valve_2_2' ? '12' : '14';
       const rightPilotPort = comp.type === 'valve_3_2' || comp.type === 'valve_2_2' ? '10' : '12';
@@ -646,7 +661,11 @@ export function validatePneumaticRules(
       if (comp.type === 'check_valve' || comp.type === 'check_valve_spring') {
         const p1Reach = visitedPorts.has(vPortKey(comp.id, '1'));
         const p2Reach = visitedPorts.has(vPortKey(comp.id, '2'));
-        if (!p1Reach && p2Reach) {
+        const p2FedFromVenturi = (portAdjacency.get(vPortKey(comp.id, '2')) ?? []).some((nbr) => {
+          const cid = nbr.split('::')[0];
+          return compById.get(cid)?.type === 'vacuum_suction_nozzle' && nbr.endsWith('::1v');
+        });
+        if (!p1Reach && p2Reach && !p2FedFromVenturi) {
           findings.push({
             severity: 'error',
             category: 'PneumaticRuleViolation',
@@ -909,7 +928,8 @@ export function validateCrossReferencesAndElectrical(
     if (
       comp.type === 'limit_switch_no' ||
       comp.type === 'limit_switch_nc' ||
-      comp.type === 'proximity_switch_magnetic'
+      comp.type === 'proximity_switch_magnetic' ||
+      comp.type === 'pressure_converter_pe'
     ) {
       if (!comp.label || (!distanceMarkers.has(comp.label) && !pressureSwitchLabels.has(comp.label))) {
         findings.push({
@@ -1030,6 +1050,17 @@ export function validateCrossReferencesAndElectrical(
       if (c.params.normalState === 'NC') {
         link(restClosedGraph, vPortKey(c.id, '13'), vPortKey(c.id, '14'));
       }
+    } else if (c.type === 'switch_detent_no') {
+      link(allSwitchGraph, vPortKey(c.id, '3'), vPortKey(c.id, '4'));
+    } else if (c.type === 'switch_detent_nc') {
+      link(allSwitchGraph, vPortKey(c.id, '1'), vPortKey(c.id, '2'));
+      link(restClosedGraph, vPortKey(c.id, '1'), vPortKey(c.id, '2'));
+    } else if (c.type === 'switch_detent_changeover' || c.type === 'pushbutton_changeover') {
+      link(allSwitchGraph, vPortKey(c.id, '1'), vPortKey(c.id, '2'));
+      link(allSwitchGraph, vPortKey(c.id, '1'), vPortKey(c.id, '4'));
+      link(restClosedGraph, vPortKey(c.id, '1'), vPortKey(c.id, '2'));
+    } else if (c.type === 'pressure_converter_pe') {
+      link(allSwitchGraph, vPortKey(c.id, '1'), vPortKey(c.id, '3'));
     } else if (c.type === 'relay_contact_changeover') {
       link(allSwitchGraph, vPortKey(c.id, '11'), vPortKey(c.id, '12'));
       link(allSwitchGraph, vPortKey(c.id, '11'), vPortKey(c.id, '14'));
@@ -1131,6 +1162,8 @@ export function validateCrossReferencesAndElectrical(
         link(islandGraph, vPortKey(c.id, 'A1'), vPortKey(c.id, 'A2'));
       } else if (c.type === 'indicator_lamp') {
         link(islandGraph, vPortKey(c.id, 'X1'), vPortKey(c.id, 'X2'));
+      } else if (c.type === 'pressure_converter_pe') {
+        link(islandGraph, vPortKey(c.id, '1'), vPortKey(c.id, '2'));
       }
     }
     const connectedToRails = bfs(islandGraph, [...seeds24, ...seeds0]);
@@ -1195,6 +1228,57 @@ export function validateCrossReferencesAndElectrical(
           message: `Electrical NC switch/contact "${c.id}" (${c.label ?? c.type}) has an unconnected terminal (11 or 12).`,
           offendingIds: [c.id],
           suggestedFix: `Wire both terminals 11 and 12 of "${c.id}" into a ladder rung.`,
+        });
+      }
+    } else if (c.type === 'switch_detent_no') {
+      if (!connectedPorts.has(vPortKey(c.id, '3')) || !connectedPorts.has(vPortKey(c.id, '4'))) {
+        findings.push({
+          severity: 'warning',
+          category: 'ElectricalRuleViolation',
+          code: 'OPEN_ELECTRICAL_PORT',
+          message: `Electrical detent switch "${c.id}" (${c.label ?? c.type}) has an unconnected terminal (3 or 4).`,
+          offendingIds: [c.id],
+          suggestedFix: `Wire both terminals 3 and 4 of "${c.id}" into a ladder rung.`,
+        });
+      }
+    } else if (c.type === 'switch_detent_nc') {
+      if (!connectedPorts.has(vPortKey(c.id, '1')) || !connectedPorts.has(vPortKey(c.id, '2'))) {
+        findings.push({
+          severity: 'warning',
+          category: 'ElectricalRuleViolation',
+          code: 'OPEN_ELECTRICAL_PORT',
+          message: `Electrical NC detent switch "${c.id}" (${c.label ?? c.type}) has an unconnected terminal (1 or 2).`,
+          offendingIds: [c.id],
+          suggestedFix: `Wire both terminals 1 and 2 of "${c.id}" into a ladder rung.`,
+        });
+      }
+    } else if (c.type === 'switch_detent_changeover' || c.type === 'pushbutton_changeover') {
+      const has1 = connectedPorts.has(vPortKey(c.id, '1'));
+      const has2 = connectedPorts.has(vPortKey(c.id, '2'));
+      const has4 = connectedPorts.has(vPortKey(c.id, '4'));
+      if (!has1 || (!has2 && !has4)) {
+        findings.push({
+          severity: 'warning',
+          category: 'ElectricalRuleViolation',
+          code: 'OPEN_ELECTRICAL_PORT',
+          message: `Changeover switch "${c.id}" (${c.label ?? c.type}) is floating (requires common 1 and throw 2/4).`,
+          offendingIds: [c.id],
+          suggestedFix: `Wire common terminal 1 and at least one of 2 or 4 on "${c.id}".`,
+        });
+      }
+    } else if (c.type === 'pressure_converter_pe') {
+      if (
+        !connectedPorts.has(vPortKey(c.id, '1')) ||
+        !connectedPorts.has(vPortKey(c.id, '2')) ||
+        !connectedPorts.has(vPortKey(c.id, '3'))
+      ) {
+        findings.push({
+          severity: 'warning',
+          category: 'ElectricalRuleViolation',
+          code: 'OPEN_ELECTRICAL_PORT',
+          message: `P/E converter "${c.id}" (${c.label ?? c.type}) requires 24V (1), 0V (2), and output (3) wired.`,
+          offendingIds: [c.id],
+          suggestedFix: `Connect pin 1 to +24V, pin 2 to 0V, and pin 3 to the downstream load on "${c.id}".`,
         });
       }
     } else if (c.type === 'relay_contact_changeover') {

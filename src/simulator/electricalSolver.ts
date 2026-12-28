@@ -55,6 +55,8 @@ export function createInitialElectricalState(doc: CircuitDocument): ElectricalSt
       if (c.label) solenoidsByLabel[c.label] = false;
     } else if (c.type === 'indicator_lamp') {
       lampsById[c.id] = false;
+    } else if (c.type === 'switch_detent_no' || c.type === 'switch_detent_nc' || c.type === 'switch_detent_changeover') {
+      detentLatched[c.id] = c.params.initialClosed === true;
     } else if ((c.type === 'pushbutton_no' || c.type === 'pushbutton_nc') && c.params.detent === true) {
       detentLatched[c.id] = false;
     }
@@ -137,6 +139,11 @@ export function buildElectricalStaticTopology(doc: CircuitDocument): ElectricalS
       (c) =>
         c.type === 'pushbutton_no' ||
         c.type === 'pushbutton_nc' ||
+        c.type === 'pushbutton_changeover' ||
+        c.type === 'switch_detent_no' ||
+        c.type === 'switch_detent_nc' ||
+        c.type === 'switch_detent_changeover' ||
+        c.type === 'pressure_converter_pe' ||
         c.type === 'limit_switch_no' ||
         c.type === 'limit_switch_nc' ||
         c.type === 'proximity_switch_magnetic' ||
@@ -173,7 +180,12 @@ export function stepElectricalSolver(input: ElectricalTickInput): ElectricalTick
   }
 
   for (const c of topology.contacts) {
-    if ((c.type === 'pushbutton_no' || c.type === 'pushbutton_nc') && c.params.detent === true) {
+    if (
+      c.type === 'switch_detent_no' ||
+      c.type === 'switch_detent_nc' ||
+      c.type === 'switch_detent_changeover' ||
+      ((c.type === 'pushbutton_no' || c.type === 'pushbutton_nc') && c.params.detent === true)
+    ) {
       const lbl = c.label ?? c.id;
       if (justPressedInputs.has(lbl) || justPressedInputs.has(c.id)) {
         state.detentLatched[c.id] = !state.detentLatched[c.id];
@@ -194,8 +206,27 @@ export function stepElectricalSolver(input: ElectricalTickInput): ElectricalTick
       } else if (c.type === 'pushbutton_nc') {
         const pressed = c.params.detent === true ? Boolean(state.detentLatched[c.id]) : heldInputs.has(lbl) || heldInputs.has(c.id);
         if (!pressed) edges.push([eKey(c.id, '11'), eKey(c.id, '12')]);
+      } else if (c.type === 'switch_detent_no') {
+        if (state.detentLatched[c.id]) edges.push([eKey(c.id, '3'), eKey(c.id, '4')]);
+      } else if (c.type === 'switch_detent_nc') {
+        if (!state.detentLatched[c.id]) edges.push([eKey(c.id, '1'), eKey(c.id, '2')]);
+      } else if (c.type === 'switch_detent_changeover') {
+        if (state.detentLatched[c.id]) {
+          edges.push([eKey(c.id, '1'), eKey(c.id, '4')]);
+        } else {
+          edges.push([eKey(c.id, '1'), eKey(c.id, '2')]);
+        }
+      } else if (c.type === 'pushbutton_changeover') {
+        const pressed = heldInputs.has(lbl) || heldInputs.has(c.id);
+        if (pressed) {
+          edges.push([eKey(c.id, '1'), eKey(c.id, '4')]);
+        } else {
+          edges.push([eKey(c.id, '1'), eKey(c.id, '2')]);
+        }
       } else if (c.type === 'limit_switch_no') {
         if (activeSensorLabels.has(lbl)) edges.push([eKey(c.id, '13'), eKey(c.id, '14')]);
+      } else if (c.type === 'pressure_converter_pe') {
+        if (c.label && activeSensorLabels.has(c.label)) edges.push([eKey(c.id, '1'), eKey(c.id, '3')]);
       } else if (c.type === 'limit_switch_nc') {
         if (!activeSensorLabels.has(lbl)) edges.push([eKey(c.id, '11'), eKey(c.id, '12')]);
       } else if (c.type === 'proximity_switch_magnetic') {

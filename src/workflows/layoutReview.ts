@@ -57,8 +57,7 @@ export function planLayout(input: CircuitDocument, path: string, mode: 'build' |
   const seen = new Set<string>();
   const strategies: Strategy[] = mode === 'build' ? [] : ['current'];
   if (mode !== 'fixed') {
-    if (!input.connections.some(e => e.domain === 'electrical')) strategies.push('aligned');
-    strategies.push('layered', 'spaced');
+    strategies.push('aligned', 'layered', 'spaced');
   }
   for (const strategy of strategies) {
     try {

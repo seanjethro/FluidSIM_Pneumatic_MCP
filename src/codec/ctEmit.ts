@@ -24,7 +24,7 @@ import {
 import { normalizeCircuitTopology } from '../ir/lowerTopology';
 import { autoLayoutCircuit } from '../layout/layoutRouter';
 import { symbolPort, symbolRotation, symbolSize } from '../routing/schematicGeometry';
-import { getFluidSim45Prototype } from '../registry/fluidsim45Registry';
+import { getCatalogComponent, getFluidSim45Prototype } from '../registry/fluidsim45Registry';
 import { computeValveGeometry } from '../registry/valveGeometry';
 import { placeSchematicLabels, type LabelableSymbol, type WireSegmentMm } from '../routing/labelPlacer';
 import {
@@ -413,7 +413,12 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
 
   const sheetWidthMm = laidOut.metadata.sheetWidthMm || 297;
   const sheetHeightMm = laidOut.metadata.sheetHeightMm || 210;
-  const printable = getFluidSimPrintableBounds(sheetWidthMm, sheetHeightMm);
+  const printable = preserved?.kind === 'fluidsim-4.5-ct'
+    ? getFluidSimPrintableBounds(sheetWidthMm, sheetHeightMm)
+    : getFluidSimPrintableBounds(
+        sheetWidthMm > 300 || (sheetWidthMm > 225 && sheetHeightMm > 225) ? 420 : sheetWidthMm,
+        sheetWidthMm > 300 || (sheetWidthMm > 225 && sheetHeightMm > 225) ? 297 : sheetHeightMm,
+      );
 
   let maxDocXMm = 0;
   let maxDocYMm = 0;
@@ -1383,20 +1388,49 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
     );
 
     const designationOnly = isValve || comp.type.startsWith('cylinder_') || comp.type === 'swivel_drive';
+    const emitsNativeLabel =
+      !designationOnly &&
+      (cls.startsWith('E_') ||
+        cls === 'ELW' ||
+        cls === 'PressureSwitchE' ||
+        cls === 'lampe' ||
+        cls === 'hupe' ||
+        cls === 'pol1' ||
+        cls === 'pol2' ||
+        cls === 'PEW' ||
+        cls === 'PSW1');
+    const hasCustomLabelPos = cls === 'PSW1' || cls === 'PEW' || cls === 'ELW';
+    const nativeSolverProps = hasCustomLabelPos
+      ? (proto?.defaultSolverProps ?? []).filter((p) => !/^\s*F label_pos [xy]_offset I /.test(p))
+      : (proto?.defaultSolverProps ?? []);
+    const customLabelPosProps =
+      cls === 'PSW1'
+        ? [
+            ' F con_descr1 x_offset I -4',
+            ' F con_descr1 y_offset I -10',
+            ' F label_pos x_offset I -39936',
+            ' F label_pos y_offset I -21504',
+          ]
+        : cls === 'PEW'
+          ? [' F label_pos x_offset I 0', ' F label_pos y_offset I -20480']
+          : cls === 'ELW'
+            ? [' F label_pos x_offset I -12288', ' F label_pos y_offset I -21504']
+            : [];
     const rawObjProps: string[] = [
       ...commonMcpProps,
       ...(flip > 0 ? [` S FLIPPED I ${flip}`] : []),
-      // A valve designation is display text. Only the actuation child owns the signal label.
-      ...(comp.label ? [` S ${designationOnly || isNativeVerbatim ? '_MCP_DESIGNATION' : 'label'} S ${sanitizeCtTextScalar(comp.label)}`] : []),
-      ...(cls === 'PSW1' ? [' F con_descr1 x_offset I -4', ' F con_descr1 y_offset I -10',
-        ' F label_pos x_offset I -39936', ' F label_pos y_offset I -21504'] : []),
+      // Only natively cross-referenced FluidSIM classes own `S label S`; passive pneumatic elements use `_MCP_DESIGNATION`.
+      ...(comp.label
+        ? [` S ${emitsNativeLabel ? 'label' : '_MCP_DESIGNATION'} S ${sanitizeCtTextScalar(comp.label)}`]
+        : []),
+      ...customLabelPosProps,
       ...dxfPropLines,
       ...extraClassProps,
       ...(compiledValve
         ? [...compiledValve.props, ...compiledValve.conDescrProps]
         : isNativeVerbatim
-          ? [...(proto?.defaultSolverProps ?? [])]
-          : [...buildComponentSolverProps(comp), ...(proto?.defaultSolverProps ?? [])]),
+          ? nativeSolverProps
+          : [...buildComponentSolverProps(comp), ...nativeSolverProps]),
     ];
     // Preserve repeated `A <col>` rows on PART_LIST and exact verbatim prop lines on native entries
     const objProps: string[] = isNativeVerbatim ? rawObjProps : dedupeCtProps(rawObjProps);
@@ -1491,7 +1525,7 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
       const gateNativeProps = 'nativeProps' in g ? g.nativeProps : undefined;
       const isTdvInternalExhaust = comp.type === 'time_delay_valve' && g.portName === '3' && !embedded && !wiredPorts.has('3');
       const portProps =
-        isNativeVerbatim && gateNativeProps && gateNativeProps.length > 0
+        !embedded && isNativeVerbatim && gateNativeProps && gateNativeProps.length > 0
           ? [...gateNativeProps, ...extraPortProps]
           : g.connClass === 'PConnection'
             ? buildPConnectionProps({
@@ -1716,8 +1750,8 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
         const gx = x1 + Math.round(uePos.x * unitPerMm);
         const ueY = y1 + Math.round(uePos.y * unitPerMm);
         const ueProps: string[] = [
-          ' F label_pos x_offset I 0',
-          ` F label_pos y_offset I ${isActive ? 14336 : 0}`,
+          ` F label_pos x_offset I ${isActive ? -5120 : 0}`,
+          ' F label_pos y_offset I 0',
           ...(isActive ? [` S label S ${sanitizeCtTextScalar(act!.label)}`] : [' S state INT 4']),
         ];
         const ueId = pushObj({
@@ -1816,18 +1850,29 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
     if (isActuator && !isCylinderWithRule && comp.distanceRule?.length) {
       reservedLabelBoxesMm.push({ x: lxMm, y: lyMm - 12, width: Math.max(tBox.w, 28), height: 9 });
     }
-    const hasSignalTag = cls === 'PSW1' || cls === 'PEW' || [comp.leftActuation, comp.rightActuation].some(a =>
-      a?.label && a.label === comp.label && ['solenoid','roller','idle_return_roller'].includes(a.type));
+    const hasSignalTag =
+      cls === 'PSW1' ||
+      cls === 'PEW' ||
+      cls === 'ELW' ||
+      cls === 'PressureSwitchE' ||
+      cls === 'lampe' ||
+      cls === 'hupe' ||
+      cls === 'pol1' ||
+      cls === 'pol2' ||
+      cls.startsWith('E_') ||
+      [comp.leftActuation, comp.rightActuation].some(
+        (a) => a?.label && a.label === comp.label && ['solenoid', 'roller', 'idle_return_roller'].includes(a.type),
+      );
     if (comp.type === 'swivel_drive' && comp.distanceRule?.length) {
       reservedLabelBoxesMm.push({x: lxMm - 7, y: lyMm - 3, width: tBox.w + 14, height: tBox.h + 6});
     }
     if (isValve) {
       for (const [i, side] of [comp.leftActuation, comp.rightActuation].entries()) {
         if (!side?.label) continue;
-        const w = 4 + 2.5 * side.label.length;
-        // Reserve below-coil tag footprint matching UEConnection label_pos y_offset = 14336 (~4.67mm)
-        const rx = i === 0 ? lxMm - 2 : lxMm + tBox.w - w + 2;
-        reservedLabelBoxesMm.push({ x: rx, y: lyMm + tBox.h + 1, width: w, height: 6 });
+        const w = 5 + 2.5 * side.label.length;
+        // Reserve left/right coil label footprint where FluidSIM renders UEConnection labels
+        const rx = i === 0 ? lxMm - w - 5 : lxMm + tBox.w + 1;
+        reservedLabelBoxesMm.push({ x: rx, y: lyMm - 1, width: w + 6, height: tBox.h + 6 });
       }
     }
     labelableSymbols.push({
@@ -2084,12 +2129,19 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
     const cyA = Math.round((portA.y1 + portA.y2) / 2);
 
     if (pts && pts.length >= 2) {
+      // FluidSIM 4.5's F9 parameter solver can access-violate (0xC0000005) on single-segment
+      // polylines attached to PTriconnection ports; split every 2-point straight line at its
+      // collinear midpoint (visually identical, zero extra bends, matches official FluidSIM .ct).
       const emitPts =
-        re.isManifoldBridge &&
-        pts.length === 2 &&
-        Math.abs(pts[0].y - pts[1].y) <= 2 &&
-        Math.abs(pts[0].x - pts[1].x) > 4
-          ? [pts[0], { x: Math.round((pts[0].x + pts[1].x) / 2), y: pts[0].y }, pts[1]]
+        pts.length === 2 && Math.abs(pts[0].x - pts[1].x) + Math.abs(pts[0].y - pts[1].y) > 4
+          ? [
+              pts[0],
+              {
+                x: Math.round((pts[0].x + pts[1].x) / 2),
+                y: Math.round((pts[0].y + pts[1].y) / 2),
+              },
+              pts[1],
+            ]
           : pts;
       const edgeLLines: string[] = [];
       for (let i = 0; i < emitPts.length - 1; i++) {

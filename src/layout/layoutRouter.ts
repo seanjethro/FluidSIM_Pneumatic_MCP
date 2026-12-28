@@ -68,6 +68,9 @@ export function getRotatedDimensions(comp: ComponentNode): { w: number; h: numbe
 
 export function getVisualPaddingRightMm(comp: ComponentNode): number {
   if (comp.type === 'pressure_switch_differential') return 8;
+  if (comp.type === 'pressure_converter_pe') return 11;
+  if (comp.type === 'valve_solenoid') return 2;
+  if (comp.type === 'limit_switch_no' || comp.type === 'limit_switch_nc') return 6;
   if (comp.type === 'cylinder_double_acting' || comp.type === 'cylinder_single_acting') return 14;
   return 0;
 }
@@ -226,13 +229,22 @@ export function autoLayoutCircuit(
     }
   }
 
+  const allElecCount = Array.from(elecLayers.values()).reduce((sum, arr) => sum + arr.length, 0);
+  const shouldTryStackedAlignedPneu =
+    hasElectricalComponents &&
+    !incremental &&
+    options?.strategy !== 'spaced' &&
+    options?.strategy !== 'layered' &&
+    pneuUnplaced.length > 0 &&
+    (pneuUnplaced.length >= 10 || allElecCount >= 16);
+
   // Promote sheet size automatically only when component density exceeds A4
   if (!incremental && targetSheetWidthMm < 400 && components.length > (isExplicitPortrait ? 18 : 14)) {
     targetSheetWidthMm = 420;
     targetSheetHeightMm = 297;
     targetSheetSize = 'DIN_A3_LANDSCAPE';
   }
-  if (!incremental && components.length > 55) {
+  if (!incremental && !shouldTryStackedAlignedPneu && components.length > 55) {
     targetSheetWidthMm = Math.max(targetSheetWidthMm, 580);
     targetSheetHeightMm = Math.max(targetSheetHeightMm, 420);
     targetSheetSize = 'DIN_A3_LANDSCAPE';
@@ -248,14 +260,46 @@ export function autoLayoutCircuit(
   let { printableRight: maxPrintableRightMm, pneuRight: pneuMaxRightMm } =
     computePrintableRight(targetSheetWidthMm);
 
+  if (shouldTryStackedAlignedPneu) {
+    targetSheetWidthMm = Math.max(targetSheetWidthMm, 420);
+    targetSheetHeightMm = Math.max(targetSheetHeightMm, 297);
+    targetSheetSize = 'DIN_A3_LANDSCAPE';
+    ({ printableRight: maxPrintableRightMm, pneuRight: pneuMaxRightMm } =
+      computePrintableRight(targetSheetWidthMm));
+  }
+
   let maxPneuX = MARGIN_X_MM;
+  let maxPneuY = HEADER_SAFE_Y_MM;
   for (const comp of components) {
     if (comp.layout) {
       const def = getCatalogComponent(comp.type);
       if ((def?.layoutLayer ?? 3) < 10) {
-        const { w } = getRotatedDimensions(comp);
+        const { w, h } = getRotatedDimensions(comp);
         maxPneuX = Math.max(maxPneuX, comp.layout.x + w);
+        maxPneuY = Math.max(maxPneuY, comp.layout.y + h);
       }
+    }
+  }
+
+  const alignedPneuIds = new Set<string>();
+  if (shouldTryStackedAlignedPneu) {
+    const tempDoc: CircuitDocument = { ...normalizedDoc, components };
+    if (
+      alignBranches(tempDoc, targetSheetWidthMm, 182, {
+        pneumaticSubgraphOnly: true,
+        compactHeightMm: 182,
+      })
+    ) {
+      for (const comp of pneuUnplaced) {
+        if (!comp.layout) continue;
+        alignedPneuIds.add(comp.id);
+        const { w, h } = getRotatedDimensions(comp);
+        maxPneuX = Math.max(maxPneuX, comp.layout.x + w);
+        if (!TERMINATOR_TYPES.has(comp.type)) {
+          maxPneuY = Math.max(maxPneuY, comp.layout.y + h);
+        }
+      }
+      pneuUnplaced.length = 0;
     }
   }
 
@@ -922,13 +966,32 @@ export function autoLayoutCircuit(
           rotationDeg: getEffectiveRotationDeg(comp),
         };
       }
+      if (comp.layout) {
+        const { w, h } = getRotatedDimensions(comp);
+        maxPneuX = Math.max(maxPneuX, comp.layout.x + w);
+        if (!TERMINATOR_TYPES.has(comp.type)) {
+          maxPneuY = Math.max(maxPneuY, comp.layout.y + h);
+        }
+      }
     }
   }
 
-  // 2. Electrical 24V / 0V Ladder Organizer (with multi-bank wrapping on huge circuits)
-  const elecOriginX = pneuUnplaced.length > 0 ? snap(Math.max(150, maxPneuX + 24)) : MARGIN_X_MM;
-  const elecLayerY: Record<number, number> =
-    targetSheetHeightMm >= 260
+  // 2. Electrical 24V / 0V Ladder Organizer (side-by-side for compact circuits, stacked below wide/aligned pneumatics)
+  const stackElecBelowPneu =
+    (alignedPneuIds.size > 0 && (maxPneuX > 195 || allElecCount >= 16)) ||
+    (hasElectricalComponents && allElecCount >= 24 && maxPneuX > 195);
+  const elecOriginX =
+    stackElecBelowPneu || alignedPneuIds.size === 0 && pneuUnplaced.length === 0
+      ? MARGIN_X_MM
+      : pneuUnplaced.length > 0 || alignedPneuIds.size > 0
+        ? snap(Math.max(150, maxPneuX + 24))
+        : MARGIN_X_MM;
+  const elecLayerY: Record<number, number> = stackElecBelowPneu
+    ? (() => {
+        const y0 = snap(maxPneuY + 12);
+        return { 10: y0, 10.5: y0 + 15, 11: y0 + 30, 12: y0 + 55, 13: y0 + 80, 14: y0 + 105 };
+      })()
+    : targetSheetHeightMm >= 260
       ? { 10: HEADER_SAFE_Y_MM, 10.5: 56, 11: 82, 12: 126, 13: 174, 14: 222 }
       : { 10: HEADER_SAFE_Y_MM, 10.5: 50, 11: 72, 12: 106, 13: 140, 14: 176 };
 
@@ -952,6 +1015,12 @@ export function autoLayoutCircuit(
     const loadComps = allElecComps
       .filter((c) => LOAD_TYPES.has(c.type))
       .sort((a, b) => {
+        if (a.group || b.group) {
+          if (a.group && !b.group) return -1;
+          if (!a.group && b.group) return 1;
+          const gc = naturalCompare(a.group ?? '', b.group ?? '');
+          if (gc !== 0) return gc;
+        }
         const typeRank = (t: string): number =>
           t === 'relay_coil'
             ? 0
@@ -971,17 +1040,49 @@ export function autoLayoutCircuit(
     for (const c of allElecComps) {
       if (c.label === 'ESTOP' || c.id.toUpperCase().includes('ESTOP')) {
         estopIds.add(c.id);
+      } else if (c.type === 'pushbutton_nc' || c.type === 'switch_detent_nc') {
+        const nbrs = Array.from(neighborIds.get(c.id) ?? []).filter((nid) => elecSet.has(nid));
+        const touches24 = nbrs.some((nid) => compById.get(nid)?.type === 'power_24v');
+        const touchesLoad = nbrs.some((nid) => LOAD_TYPES.has(compById.get(nid)?.type ?? ''));
+        if (touches24 && !touchesLoad && nbrs.length <= 2) {
+          estopIds.add(c.id);
+        }
       }
+    }
+    const seedBus24: string[] = [];
+    const seedBus0: string[] = [];
+    for (const c of allElecComps) {
       if (c.type !== 'electrical_junction') continue;
       const nbrs = Array.from(neighborIds.get(c.id) ?? []).filter((nid) => elecSet.has(nid));
       const touches24 = nbrs.some((nid) => {
         const nc = compById.get(nid);
-        return nc && (nc.type === 'power_24v' || nc.label === 'ESTOP' || nc.id.toUpperCase().includes('ESTOP'));
+        return nc && (nc.type === 'power_24v' || estopIds.has(nc.id));
       });
       const touches0 = nbrs.some((nid) => compById.get(nid)?.type === 'power_0v');
-      if (c.id === 'BUS_24V' || (touches24 && nbrs.length >= 3)) bus24Ids.add(c.id);
-      else if (c.id === 'BUS_0V' || (touches0 && nbrs.length >= 3)) bus0Ids.add(c.id);
+      if (c.id === 'BUS_24V' || (touches24 && nbrs.length >= 2)) {
+        bus24Ids.add(c.id);
+        seedBus24.push(c.id);
+      } else if (c.id === 'BUS_0V' || (touches0 && nbrs.length >= 2)) {
+        bus0Ids.add(c.id);
+        seedBus0.push(c.id);
+      }
     }
+    const propagateBus = (seeds: string[], dest: Set<string>): void => {
+      const q = [...seeds];
+      while (q.length > 0) {
+        const cid = q.shift()!;
+        for (const nid of neighborIds.get(cid) ?? []) {
+          if (dest.has(nid) || bus24Ids.has(nid) || bus0Ids.has(nid)) continue;
+          const nc = compById.get(nid);
+          if (nc?.type === 'electrical_junction') {
+            dest.add(nid);
+            q.push(nid);
+          }
+        }
+      }
+    };
+    propagateBus(seedBus24, bus24Ids);
+    propagateBus(seedBus0, bus0Ids);
 
     const railBarrierIds = new Set<string>([
       ...power24Comps.map((c) => c.id),
@@ -1038,73 +1139,102 @@ export function autoLayoutCircuit(
     }
 
     const rungCount = Math.max(1, rungMembers.length);
+    const leftRailReserve = stackElecBelowPneu && (power24Comps.length > 0 || estopIds.size > 0) ? 25 : 0;
+    const rungStartX = snap(elecOriginX + leftRailReserve);
     let maxRungCompW = 14;
     let maxLogicStack = 0;
-    for (const members of rungMembers) {
+    const rungWidths = rungMembers.map((members) => {
       let logicCount = 0;
+      let maxW = 10;
       for (const m of members) {
         const { w } = getRotatedDimensions(m);
-        maxRungCompW = Math.max(maxRungCompW, w + getVisualPaddingRightMm(m));
+        const effW = w + getVisualPaddingRightMm(m);
+        maxW = Math.max(maxW, effW);
+        maxRungCompW = Math.max(maxRungCompW, effW);
         if (!LOAD_TYPES.has(m.type)) logicCount++;
       }
       maxLogicStack = Math.max(maxLogicStack, logicCount);
-    }
+      return snap(Math.max(20, Math.ceil((maxW + MIN_CLEARANCE_MM) / GRID_MM) * GRID_MM));
+    });
 
+    const availW = stackElecBelowPneu
+      ? Math.max(240, maxPrintableRightMm - rungStartX)
+      : Math.max(120, Math.max(maxPrintableRightMm, elecOriginX + Math.min(rungCount, 12) * snap(Math.max(spaced ? 40 : 25, maxRungCompW + MIN_CLEARANCE_MM + GRID_MM))) - elecOriginX);
     const minSafeColPitch = snap(Math.max(spaced ? 40 : 25, maxRungCompW + MIN_CLEARANCE_MM + GRID_MM));
-    const availW = Math.max(120, Math.max(maxPrintableRightMm, elecOriginX + Math.min(rungCount, 12) * minSafeColPitch) - elecOriginX);
-    const maxRungsPerRow = rungCount > 14 ? Math.max(8, Math.floor(availW / minSafeColPitch)) : rungCount;
+    const singleRowVarW = rungWidths.reduce((a, b) => a + b, 0);
+    const useVarSingleRow = stackElecBelowPneu && singleRowVarW <= availW + 8;
+    const maxRungsPerRow = useVarSingleRow
+      ? rungCount
+      : rungCount > 14
+        ? Math.max(8, Math.floor(availW / minSafeColPitch))
+        : rungCount;
     const colPitch = Math.max(
       minSafeColPitch,
       Math.min(35, snap(Math.floor(availW / Math.max(1, Math.min(rungCount, maxRungsPerRow))))),
     );
 
     const rail24Y = snap(elecLayerY[10]);
-    const bus24Y = snap(rail24Y + 20);
-    const topLogicY = snap(bus24Y + 20);
-    const safeStepY = spaced ? 30 : 25;
-    const rowSpanY = Math.max(115, Math.max(1, maxLogicStack) * safeStepY + 55);
-    const firstLoadY = Math.max(snap(elecLayerY[13]), snap(topLogicY + Math.max(1, maxLogicStack) * safeStepY + 10));
+    const bus24Y = snap(stackElecBelowPneu ? rail24Y + 15 : rail24Y + 20);
+    const topLogicY = snap(stackElecBelowPneu ? bus24Y + 15 : bus24Y + 20);
+    const safeStepY = spaced ? 30 : stackElecBelowPneu ? 20 : 25;
+    const rowSpanY = Math.max(stackElecBelowPneu ? 88 : 115, Math.max(1, maxLogicStack) * safeStepY + (stackElecBelowPneu ? 40 : 55));
+    const firstLoadY = stackElecBelowPneu
+      ? snap(topLogicY + Math.max(1, maxLogicStack) * safeStepY + 8)
+      : Math.max(snap(elecLayerY[13]), snap(topLogicY + Math.max(1, maxLogicStack) * safeStepY + 10));
+
+    const colXByRung: number[] = [];
+    if (useVarSingleRow) {
+      let cx = rungStartX;
+      for (let r = 0; r < rungMembers.length; r++) {
+        colXByRung.push(snap(cx));
+        cx += rungWidths[r];
+      }
+    } else {
+      for (let r = 0; r < rungMembers.length; r++) {
+        colXByRung.push(snap(rungStartX + (r % maxRungsPerRow) * colPitch));
+      }
+    }
 
     let topCursorX = elecOriginX;
     for (const p24 of power24Comps) {
       const { w } = getRotatedDimensions(p24);
       p24.layout = { x: snap(topCursorX), y: rail24Y, rotationDeg: getEffectiveRotationDeg(p24) };
-      topCursorX = snap(p24.layout.x + w + 15);
+      if (!stackElecBelowPneu) topCursorX = snap(p24.layout.x + w + 15);
     }
+    let estopOffsetY = rail24Y;
     for (const eid of estopIds) {
       const ec = compById.get(eid);
       if (!ec) continue;
       const { w } = getRotatedDimensions(ec);
-      ec.layout = { x: snap(topCursorX), y: rail24Y, rotationDeg: getEffectiveRotationDeg(ec) };
-      topCursorX = snap(ec.layout.x + w + 15);
-    }
-    let bus24X = Math.max(snap(elecOriginX + 15), topCursorX);
-    for (const bid of bus24Ids) {
-      const bc = compById.get(bid);
-      if (!bc) continue;
-      const { w } = getRotatedDimensions(bc);
-      bc.layout = { x: snap(bus24X), y: bus24Y, rotationDeg: getEffectiveRotationDeg(bc) };
-      bus24X = snap(bc.layout.x + w + 20);
+      if (stackElecBelowPneu && topCursorX === elecOriginX) {
+        estopOffsetY = bus24Y;
+        ec.layout = { x: snap(elecOriginX), y: estopOffsetY, rotationDeg: getEffectiveRotationDeg(ec) };
+        topCursorX = snap(ec.layout.x + w + 10);
+      } else {
+        ec.layout = { x: snap(topCursorX), y: rail24Y, rotationDeg: getEffectiveRotationDeg(ec) };
+        topCursorX = snap(ec.layout.x + w + 15);
+      }
     }
 
     let maxLoadY = firstLoadY;
     for (let r = 0; r < rungMembers.length; r++) {
       const bankIdx = Math.floor(r / maxRungsPerRow);
-      const colIdx = r % maxRungsPerRow;
       const bankTopY = snap(topLogicY + bankIdx * rowSpanY);
       const bankLoadY = bankIdx === 0 ? firstLoadY : snap(bankTopY + Math.max(1, maxLogicStack) * safeStepY + 10);
       maxLoadY = Math.max(maxLoadY, bankLoadY);
 
       const members = rungMembers[r];
-      const colLeftX = snap(elecOriginX + colIdx * colPitch);
+      const colLeftX = colXByRung[r];
       const loadsInRung = members.filter((m) => LOAD_TYPES.has(m.type));
       const logicInRung = members
         .filter((m) => !LOAD_TYPES.has(m.type))
         .sort((a, b) => (depthFromLoad.get(b.id) ?? 0) - (depthFromLoad.get(a.id) ?? 0) || naturalCompare(a.id, b.id));
+      const hasPeConverter = logicInRung.some((m) => m.type === 'pressure_converter_pe');
+      const loadX = hasPeConverter ? snap(colLeftX + 30) : colLeftX;
 
       for (const lc of loadsInRung) {
         lc.layout = {
-          x: colLeftX,
+          x: loadX,
           y: bankLoadY,
           rotationDeg: getEffectiveRotationDeg(lc),
         };
@@ -1120,27 +1250,56 @@ export function autoLayoutCircuit(
               : snap(bankTopY + i * safeStepY);
           comp.layout = {
             x: colLeftX,
-            y: Math.min(bankLoadY - 20, y),
+            y: Math.min(bankLoadY - 18, y),
             rotationDeg: getEffectiveRotationDeg(comp),
           };
         }
       }
     }
 
-    const rail0Y = snap(maxLoadY + 30);
+    const rail0Y = snap(maxLoadY + (stackElecBelowPneu ? 20 : 30));
+
+    // Align bus24Ids and bus0Ids junctions along flat horizontal rails directly over/under their rung members
+    const placeBusJunctionsAligned = (ids: Set<string>, yPos: number, startX: number): void => {
+      const items: Array<{ comp: ComponentNode; desiredX: number }> = [];
+      let fallbackX = startX;
+      for (const bid of ids) {
+        const bc = compById.get(bid);
+        if (!bc) continue;
+        let sumX = 0;
+        let cnt = 0;
+        for (const e of normalizedDoc.connections) {
+          if (e.from.componentId !== bid && e.to.componentId !== bid) continue;
+          const peerId = e.from.componentId === bid ? e.to.componentId : e.from.componentId;
+          const peerPort = e.from.componentId === bid ? e.to.port : e.from.port;
+          const nc = compById.get(peerId);
+          if (nc?.layout && !ids.has(peerId)) {
+            sumX += nc.layout.x + getEffectivePortOffset(nc, peerPort).x;
+            cnt++;
+          }
+        }
+        items.push({ comp: bc, desiredX: cnt > 0 ? sumX / cnt : fallbackX });
+        fallbackX += 20;
+      }
+      items.sort((a, b) => a.desiredX - b.desiredX || naturalCompare(a.comp.id, b.comp.id));
+      let curMinX = startX;
+      for (const item of items) {
+        const { w } = getRotatedDimensions(item.comp);
+        const px = snap(Math.max(curMinX, item.desiredX - w / 2));
+        item.comp.layout = { x: px, y: yPos, rotationDeg: getEffectiveRotationDeg(item.comp) };
+        curMinX = px + w + MIN_CLEARANCE_MM;
+      }
+    };
+
+    placeBusJunctionsAligned(bus24Ids, bus24Y, Math.max(snap(elecOriginX + 15), topCursorX));
+
     let botCursorX = elecOriginX;
     for (const p0 of power0Comps) {
       const { w } = getRotatedDimensions(p0);
       p0.layout = { x: snap(botCursorX), y: rail0Y, rotationDeg: getEffectiveRotationDeg(p0) };
-      botCursorX = snap(p0.layout.x + w + 20);
+      botCursorX = snap(p0.layout.x + w + 15);
     }
-    for (const bid of bus0Ids) {
-      const bc = compById.get(bid);
-      if (!bc) continue;
-      const { w } = getRotatedDimensions(bc);
-      bc.layout = { x: snap(botCursorX), y: rail0Y, rotationDeg: getEffectiveRotationDeg(bc) };
-      botCursorX = snap(bc.layout.x + w + 20);
-    }
+    placeBusJunctionsAligned(bus0Ids, rail0Y, Math.max(snap(elecOriginX + 15), botCursorX));
   }
 
   // 2b. Clean non-overlapping grid placement for Digital / DDE / GRAFCET / Misc library blocks (layoutLayer >= 20)
@@ -1173,14 +1332,19 @@ export function autoLayoutCircuit(
     }
   }
 
-  // 3. Snap coordinates & resolve bounding-box overlaps
+  // 3. Snap coordinates & resolve bounding-box overlaps (keeping aligned pneumatic subgraph pristine)
   for (const comp of components) {
-    if (!comp.layout) continue;
+    if (!comp.layout || alignedPneuIds.has(comp.id)) continue;
     comp.layout.x = snap(comp.layout.x);
     comp.layout.y = snap(comp.layout.y);
   }
-  const wrapLimitX = hasElectricalComponents ? undefined : pneuMaxRightMm;
-  resolveBoundingBoxOverlaps(components, wrapLimitX, hasElectricalComponents ? elecOriginX : undefined);
+  const wrapLimitX = hasElectricalComponents && !stackElecBelowPneu ? undefined : stackElecBelowPneu ? maxPrintableRightMm : pneuMaxRightMm;
+  resolveBoundingBoxOverlaps(
+    components,
+    wrapLimitX,
+    hasElectricalComponents ? elecOriginX : undefined,
+    alignedPneuIds,
+  );
 
   if (!incremental && !hasElectricalComponents && (options?.strategy === 'aligned' || options?.strategy === undefined)) {
     alignBranches({ ...normalizedDoc, components }, targetSheetWidthMm, targetSheetHeightMm);
@@ -1253,18 +1417,31 @@ function resolveBoundingBoxOverlaps(
   components: ComponentNode[],
   maxRightMm?: number,
   elecOriginX?: number,
+  lockedIds?: Set<string>,
 ): void {
   const boxes = components.map((c) => {
     const { w, h } = getRotatedDimensions(c);
+    const offsets =
+      c.type === 'pneumatic_manifold' && c.layout?.tapOffsetsMm
+        ? Object.values(c.layout.tapOffsetsMm)
+        : undefined;
+    const leftExt = offsets && offsets.length > 0 ? Math.min(0, ...offsets) : 0;
+    const rightExt =
+      offsets && offsets.length > 0
+        ? Math.max(w, ...offsets.map((o) => o + 4))
+        : w + getVisualPaddingRightMm(c);
     return {
       comp: c,
-      w: w + getVisualPaddingRightMm(c),
+      w: rightExt - leftExt,
+      leftExt,
+      rightExt,
       h,
+      locked: lockedIds?.has(c.id) ?? false,
     };
   });
 
   for (const b of boxes) {
-    if (b.comp.layout && b.comp.layout.y < HEADER_SAFE_Y_MM - 5) {
+    if (!b.locked && b.comp.layout && b.comp.layout.y < HEADER_SAFE_Y_MM - 5) {
       b.comp.layout.y = HEADER_SAFE_Y_MM;
     }
   }
@@ -1277,22 +1454,25 @@ function resolveBoundingBoxOverlaps(
       for (let j = 0; j < boxes.length; j++) {
         if (i === j) continue;
         const b = boxes[j];
-        if (!b.comp.layout) continue;
+        if (!b.comp.layout || (a.locked && b.locked)) continue;
         const overlapX =
-          a.comp.layout.x < b.comp.layout.x + b.w + MIN_CLEARANCE_MM &&
-          a.comp.layout.x + a.w + MIN_CLEARANCE_MM > b.comp.layout.x;
+          a.comp.layout.x + a.leftExt < b.comp.layout.x + b.rightExt + MIN_CLEARANCE_MM &&
+          a.comp.layout.x + a.rightExt + MIN_CLEARANCE_MM > b.comp.layout.x + b.leftExt;
         const overlapY =
           a.comp.layout.y < b.comp.layout.y + b.h + MIN_CLEARANCE_MM &&
           a.comp.layout.y + a.h + MIN_CLEARANCE_MM > b.comp.layout.y;
         if (overlapX && overlapY) {
-          const target =
-            a.comp.layout.y > b.comp.layout.y ||
-            (a.comp.layout.y === b.comp.layout.y && a.comp.layout.x >= b.comp.layout.x)
+          const target = a.locked
+            ? b
+            : b.locked
               ? a
-              : b;
+              : a.comp.layout.y > b.comp.layout.y ||
+                  (a.comp.layout.y === b.comp.layout.y && a.comp.layout.x >= b.comp.layout.x)
+                ? a
+                : b;
           const anchor = target === a ? b : a;
-          const nextX = snap(anchor.comp.layout!.x + anchor.w + MIN_CLEARANCE_MM + GRID_MM);
-          if (maxRightMm !== undefined && nextX + target.w > maxRightMm) {
+          const nextX = snap(anchor.comp.layout!.x + anchor.rightExt + MIN_CLEARANCE_MM + GRID_MM - target.leftExt);
+          if (maxRightMm !== undefined && nextX + target.rightExt > maxRightMm) {
             const isElec = (getCatalogComponent(target.comp.type)?.layoutLayer ?? 3) >= 10;
             target.comp.layout!.x = isElec && elecOriginX !== undefined ? elecOriginX : MARGIN_X_MM;
             target.comp.layout!.y = snap(

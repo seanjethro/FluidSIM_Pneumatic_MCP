@@ -401,6 +401,8 @@ export function placeSchematicLabels(input: LabelPlacementInput): PlacedTextLabe
           { x: centerX, y: band0Y, prefPenalty: 14 },
         ]
       : [
+          { x: centerX, y: Math.max(effectiveSheetBounds.y + 1, 16), prefPenalty: -12 },
+          { x: centerX, y: Math.max(effectiveSheetBounds.y + 1, 18), prefPenalty: -11 },
           { x: centerX, y: band0Y, prefPenalty: -10 },
           ...(isTallSheet
             ? [

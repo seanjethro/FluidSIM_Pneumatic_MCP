@@ -1379,7 +1379,7 @@ const REGISTRY_ENTRIES: readonly RegistryComponentEntry[] = [
     gdiFlags: 161288,
     usesDxfSym: false,
     gates: [
-      { gateIndex: 1, portName: 'P1', connClass: 'PConnection', domain: 'pneumatic', role: 'signal', required: true, offsetMm: { x: 20, y: 7.5 }, normal: 'E' },
+      { gateIndex: 1, portName: 'P1', connClass: 'PConnection', domain: 'pneumatic', role: 'signal', required: false, offsetMm: { x: 20, y: 7.5 }, normal: 'E' },
       { gateIndex: 2, portName: 'P2', connClass: 'PConnection', domain: 'pneumatic', role: 'signal', required: false, offsetMm: { x: 0, y: 3.5 }, normal: 'W' },
     ],
     defaultSolverProps: [' S P_SOLL_FEST B T', ' S P_SOLL F 3'],

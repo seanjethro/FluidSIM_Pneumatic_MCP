@@ -23,6 +23,12 @@ const DIGITAL_EVAL_CLASSES = new Set([
   'XorD1',
   'BufferD',
   'DTriconnection',
+  // Electrical switches/converters fully simulated by electricalSolver.ts
+  'E_S031',
+  'E_S032',
+  'E_S033',
+  'E_S013',
+  'ELW',
 ]);
 
 export function collectNativePartialDiagnostics(doc: CircuitDocument): SimDiagnostic[] {

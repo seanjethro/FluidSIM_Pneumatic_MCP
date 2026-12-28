@@ -624,7 +624,8 @@ export function parseCtContainerToDocument(
       };
     } else if (obj.cls === 'CylDGPPAB') {
       const pGates = objGates.filter((g) => objByIdx.get(g.childId)?.cls === 'PConnection');
-      const isRodless = getBoolProp(obj.props, 'SLEDGE');
+      const isRodless =
+        getBoolProp(obj.props, 'SLEDGE') || getScalarProp(obj.props, 'piston') === 'CP_0M';
       const isSingleActing =
         !isRodless &&
         (getBoolProp(obj.props, 'SPRING_R') ||

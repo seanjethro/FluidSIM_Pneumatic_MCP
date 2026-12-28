@@ -128,12 +128,23 @@ export function handleCircuitInspect(ctx: McpToolContext, args: { path: string }
             : {}),
         });
       }
-    } else if (c.type === 'pushbutton_no' || c.type === 'pushbutton_nc') {
+    } else if (
+      c.type === 'pushbutton_no' ||
+      c.type === 'pushbutton_nc' ||
+      c.type === 'pushbutton_changeover' ||
+      c.type === 'switch_detent_no' ||
+      c.type === 'switch_detent_nc' ||
+      c.type === 'switch_detent_changeover'
+    ) {
       detectedInputs.push({
         id: c.id,
         label: c.label ?? c.id,
         type: c.type,
-        detent: c.params.detent === true,
+        detent:
+          c.type === 'switch_detent_no' ||
+          c.type === 'switch_detent_nc' ||
+          c.type === 'switch_detent_changeover' ||
+          c.params.detent === true,
       });
     } else if (
       c.type === 'relay_coil' ||
@@ -262,6 +273,7 @@ export function handleCircuitGetLabelMap(ctx: McpToolContext, args: { path: stri
   const { document, relativePath } = loadCircuitFromWorkspace(ctx, args.path);
 
   const distanceRules = createNullProtoRecord<{ cylinderId: string; positionMm: number; boundSwitches: string[] }>();
+  const pressureSwitches = createNullProtoRecord<{ switchId: string; boundContacts: string[] }>();
   const coils = createNullProtoRecord<{ coilIds: string[]; boundContacts: string[] }>();
   const solenoids = createNullProtoRecord<{ solenoidIds: string[]; boundValves: string[] }>();
   const brokenBindings: Array<{ kind: string; componentId: string; label: string; reason: string }> = [];
@@ -283,6 +295,12 @@ export function handleCircuitGetLabelMap(ctx: McpToolContext, args: { path: stri
             boundSwitches: [],
           };
         }
+      }
+    }
+
+    if ((c.type === 'pressure_switch_pew' || c.type === 'pressure_switch_differential') && c.label) {
+      if (!hasOwn(pressureSwitches, c.label)) {
+        pressureSwitches[c.label] = { switchId: c.id, boundContacts: [] };
       }
     }
 
@@ -316,16 +334,19 @@ export function handleCircuitGetLabelMap(ctx: McpToolContext, args: { path: stri
     if (
       c.type === 'limit_switch_no' ||
       c.type === 'limit_switch_nc' ||
-      c.type === 'proximity_switch_magnetic'
+      c.type === 'proximity_switch_magnetic' ||
+      c.type === 'pressure_converter_pe'
     ) {
       if (c.label && hasOwn(distanceRules, c.label)) {
         distanceRules[c.label].boundSwitches.push(c.id);
+      } else if (c.label && hasOwn(pressureSwitches, c.label)) {
+        pressureSwitches[c.label].boundContacts.push(c.id);
       } else {
         brokenBindings.push({
           kind: 'orphaned_sensor',
           componentId: c.id,
           label: c.label ?? '<none>',
-          reason: `No cylinder distanceRule defines "${c.label ?? '<none>'}"`,
+          reason: `No cylinder distanceRule or pressure switch defines "${c.label ?? '<none>'}"`,
         });
       }
     }
@@ -360,6 +381,8 @@ export function handleCircuitGetLabelMap(ctx: McpToolContext, args: { path: stri
     ) {
       if (c.label && hasOwn(coils, c.label)) {
         coils[c.label].boundContacts.push(c.id);
+      } else if (c.label && hasOwn(pressureSwitches, c.label)) {
+        pressureSwitches[c.label].boundContacts.push(c.id);
       } else {
         brokenBindings.push({
           kind: 'orphaned_contact',
