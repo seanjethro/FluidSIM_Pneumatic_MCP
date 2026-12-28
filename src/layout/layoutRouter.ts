@@ -207,14 +207,17 @@ export function autoLayoutCircuit(
 
   const pneuUnplaced: ComponentNode[] = [];
   const elecLayers = new Map<number, ComponentNode[]>();
+  const extraLibUnplaced: ComponentNode[] = [];
   let hasElectricalComponents = false;
 
   for (const comp of components) {
     const def = getCatalogComponent(comp.type);
     const layer = def?.layoutLayer ?? 3;
-    if (layer >= 10) hasElectricalComponents = true;
+    if (layer >= 10 && layer < 20) hasElectricalComponents = true;
     if (incremental && comp.layout) continue;
-    if (layer >= 10) {
+    if (layer >= 20) {
+      extraLibUnplaced.push(comp);
+    } else if (layer >= 10) {
       const list = elecLayers.get(layer) ?? [];
       list.push(comp);
       elecLayers.set(layer, list);
@@ -1137,6 +1140,36 @@ export function autoLayoutCircuit(
       const { w } = getRotatedDimensions(bc);
       bc.layout = { x: snap(botCursorX), y: rail0Y, rotationDeg: getEffectiveRotationDeg(bc) };
       botCursorX = snap(bc.layout.x + w + 20);
+    }
+  }
+
+  // 2b. Clean non-overlapping grid placement for Digital / DDE / GRAFCET / Misc library blocks (layoutLayer >= 20)
+  if (extraLibUnplaced.length > 0) {
+    let startY = HEADER_SAFE_Y_MM;
+    for (const c of components) {
+      if (!c.layout) continue;
+      const { h } = getRotatedDimensions(c);
+      startY = Math.max(startY, snap(c.layout.y + h + 20));
+    }
+    const rowMaxW = Math.max(260, targetSheetWidthMm - MARGIN_X_MM);
+    let cx = MARGIN_X_MM;
+    let cy = startY;
+    let rowMaxH = 0;
+    const sorted = [...extraLibUnplaced].sort((a, b) => {
+      const la = getCatalogComponent(a.type)?.layoutLayer ?? 20;
+      const lb = getCatalogComponent(b.type)?.layoutLayer ?? 20;
+      return la - lb || naturalCompare(a.id, b.id);
+    });
+    for (const comp of sorted) {
+      const { w, h } = getRotatedDimensions(comp);
+      if (cx > MARGIN_X_MM && cx + w > rowMaxW) {
+        cx = MARGIN_X_MM;
+        cy = snap(cy + rowMaxH + 15);
+        rowMaxH = 0;
+      }
+      comp.layout = { x: snap(cx), y: snap(cy), rotationDeg: getEffectiveRotationDeg(comp) };
+      cx = snap(cx + w + 15);
+      rowMaxH = Math.max(rowMaxH, h);
     }
   }
 

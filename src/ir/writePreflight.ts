@@ -627,7 +627,7 @@ export function runWritePreflight(doc: CircuitDocument, ops: readonly CircuitPat
             suggestedFix: 'Provide at least 2 PortRefs in net.endpoints.',
           });
         }
-        let expectedDomain: 'pneumatic' | 'electrical' | undefined = net.domain;
+        let expectedDomain: 'pneumatic' | 'electrical' | 'digital' | 'grafcet' | undefined = net.domain;
         for (const ref of net.endpoints) {
           const comp = simComps.get(ref.componentId);
           if (!comp) {
@@ -654,9 +654,9 @@ export function runWritePreflight(doc: CircuitDocument, ops: readonly CircuitPat
             throw new EngineeringError({
               category: 'InvalidTopology',
               code: 'PREFLIGHT_DOMAIN_MISMATCH',
-              message: `Patch op[${i}] (set_net) "${net.id}" mixes pneumatic and electrical ports (${comp.id}.${ref.port}).`,
+              message: `Patch op[${i}] (set_net) "${net.id}" mixes domains (${expectedDomain} vs ${portDef.domain}) at ${comp.id}.${ref.port}.`,
               offendingIds: [comp.id],
-              suggestedFix: 'Keep each net strictly pneumatic or strictly electrical.',
+              suggestedFix: 'Keep each net within a single domain (pneumatic, electrical, digital, or grafcet).',
             });
           }
         }

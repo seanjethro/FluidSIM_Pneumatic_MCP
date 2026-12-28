@@ -16,7 +16,28 @@ import {
 import { getNumberProp, getScalarProp, parseCtBodyAst, type RawCtObject } from './ctAst';
 import { verifyCtValveSolverInvariants, type ValveSolverInvariantReport } from './ctValveCompiler';
 
-const PORT_CLASSES = new Set(['PConnection', 'EConnection', 'UEConnection', 'UMConnection']);
+const PORT_CLASSES = new Set([
+  'PConnection',
+  'EConnection',
+  'UEConnection',
+  'UMConnection',
+  'UPEConnection',
+  'DConnection',
+  'GConnection',
+]);
+
+const SKIP_OVERLAP_CLASSES = new Set([
+  'CAD_RECT',
+  'CAD_ELLIPSE',
+  'group',
+  'R_SCHALT',
+  'text',
+  'DXF',
+  'DIAGRAM',
+  'PART_LIST',
+  'TERM_DIAG',
+  'BITMAP',
+]);
 
 const FORBIDDEN_ENUM_CLASSES = new Set([
   'PPE1',
@@ -141,7 +162,12 @@ export function verifyCtWireGeometryInvariants(
     objByIdx.set(obj.idx, obj);
     if (obj.cls === 'R_SCHALT' || obj.cls === 'text' || obj.cls === 'CAD_RECT') continue;
     if (PORT_CLASSES.has(obj.cls)) {
-      if (obj.cls === 'PConnection' || obj.cls === 'EConnection') {
+      if (
+        obj.cls === 'PConnection' ||
+        obj.cls === 'EConnection' ||
+        obj.cls === 'DConnection' ||
+        obj.cls === 'GConnection'
+      ) {
         const hidden = obj.props.some((p) => p.includes('S state INT 4'));
         ports.push({
           objId: obj.idx,
@@ -153,6 +179,12 @@ export function verifyCtWireGeometryInvariants(
           exitNormal: 'N',
         });
       }
+      continue;
+    }
+    if (
+      SKIP_OVERLAP_CLASSES.has(obj.cls) ||
+      obj.props.some((p) => p.includes('_MCP_MACRO_MEMBER'))
+    ) {
       continue;
     }
     obstacles.push({ ownerId: obj.idx, cls: obj.cls, x1: obj.x1, y1: obj.y1, x2: obj.x2, y2: obj.y2 });
@@ -499,8 +531,12 @@ export function verifyCtVisualLayoutInvariants(
       }
     }
 
+    const isNativeVerbatimObj =
+      obj.props.some((p) => p.includes('S _MCP_NATIVE_VERBATIM B T')) ||
+      obj.props.some((p) => p.includes('S _MCP_MACRO_HOST B T')) ||
+      obj.props.some((p) => p.includes('S _MCP_MACRO_MEMBER S '));
     const isValveCls = obj.cls === 'WV_2' || obj.cls === 'WV_3' || obj.cls === 'WV_4' || obj.cls === 'WV_5';
-    if (!isValveCls && obj.flip !== 0) {
+    if (!isValveCls && !isNativeVerbatimObj && obj.flip !== 0) {
       formatErrors.push(
         `${obj.cls}#O${obj.objId} has non-zero header col7 (${obj.flip}); mirroring must use "S FLIPPED I <n>".`,
       );
@@ -524,7 +560,25 @@ export function verifyCtVisualLayoutInvariants(
       }
     }
 
-    if (obj.cls === 'PTriconnection') {
+    if (obj.cls === 'PVS2' && !isNativeVerbatimObj) {
+      const pvs2Gates = ast.gates.filter((g) => g.parentId === obj.idx);
+      if (pvs2Gates.length !== 2) {
+        formatErrors.push(
+          `PVS2#O${obj.objId} emits ${pvs2Gates.length} gates (official FluidSIM 4.5 PVS2 supports strictly 2 gates; port 3 is internal exhaust).`,
+        );
+      }
+    }
+
+    if (obj.cls === 'TimerClosedP' && !isNativeVerbatimObj) {
+      const tdvGates = ast.gates.filter((g) => g.parentId === obj.idx);
+      if (tdvGates.length !== 3) {
+        formatErrors.push(
+          `TimerClosedP#O${obj.objId} emits ${tdvGates.length} gates (official FluidSIM 4.5 TimerClosedP supports strictly 3 gates).`,
+        );
+      }
+    }
+
+    if (obj.cls === 'PTriconnection' && !obj.props.some((p) => p.includes('S _MCP_MACRO_MEMBER S '))) {
       const ptriGates = ast.gates.filter((g) => g.parentId === obj.idx);
       const gateIdSet = new Set(ptriGates.map((g) => g.childId));
       const wiredGateIds = new Set<number>();
@@ -571,8 +625,14 @@ export function verifyCtVisualLayoutInvariants(
       negativeCoordObjects.push({ cls: obj.cls, objId: obj.objId, x1: obj.x1, y1: obj.y1 });
     }
 
-    // CAD_RECT frames surround the sheet and are purely decorative
-    if (obj.cls === 'CAD_RECT') continue;
+    // Skip decorative frames, groups, and macro internal members from overlap checks
+    if (
+      obj.cls === 'CAD_RECT' ||
+      obj.cls === 'group' ||
+      obj.props.some((p) => p.includes('S _MCP_MACRO_MEMBER S '))
+    ) {
+      continue;
+    }
 
     nonPortObjs.push(obj);
 
@@ -580,7 +640,7 @@ export function verifyCtVisualLayoutInvariants(
       titleObj = obj;
     }
 
-    if (DXF_SYMBOL_REQUIRED_CLASSES.has(obj.cls)) {
+    if (DXF_SYMBOL_REQUIRED_CLASSES.has(obj.cls) && !isNativeVerbatimObj) {
       const hasDxf = obj.props.some((p) => /^\s+S dxf_prim_list V \d+/.test(p));
       if (!hasDxf) {
         missingDxfPrimList.push({ cls: obj.cls, objId: obj.objId });

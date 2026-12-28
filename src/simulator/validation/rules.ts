@@ -306,15 +306,25 @@ export function validatePneumaticRules(
   });
 
   const airSources = doc.components.filter((c) => c.type === 'air_source');
-  const pneumaticWorkComps = pneumaticComps.filter(
-    (c) =>
+  const pneumaticWorkComps = pneumaticComps.filter((c) => {
+    const def = getCatalogComponent(c.type);
+    return (
       c.type !== 'air_source' &&
       c.type !== 'exhaust_silencer' &&
       c.type !== 'pneumatic_junction' &&
       c.type !== 'pneumatic_manifold' &&
-      c.type !== 'blind_plug',
-  );
-  if (pneumaticWorkComps.length > 0 && airSources.length === 0) {
+      c.type !== 'blind_plug' &&
+      def?.category !== 'misc_annotation' &&
+      def?.category !== 'pneumatic_valve_group'
+    );
+  });
+  const hasNativePresetOnly =
+    pneumaticWorkComps.length > 0 &&
+    pneumaticWorkComps.every((c) => {
+      const d = getCatalogComponent(c.type);
+      return d?.fluidsim45IdVerified === true && c.type.startsWith('valve_') && c.type.endsWith('_configurable');
+    });
+  if (pneumaticWorkComps.length > 0 && airSources.length === 0 && !hasNativePresetOnly) {
     findings.push({
       severity: 'error',
       category: 'PneumaticRuleViolation',
@@ -414,16 +424,16 @@ export function validatePneumaticRules(
       }
     }
 
-    if (comp.type === 'pneumatic_junction') {
+    if (comp.type === 'pneumatic_junction' || comp.type === 'digital_junction' || comp.type === 'grafcet_junction') {
       const wiredCount = ['1', '2', '3', '4'].filter((pn) => connectedPorts.has(vPortKey(comp.id, pn))).length;
       if (wiredCount < 2) {
         findings.push({
           severity: 'warning',
           category: 'PneumaticRuleViolation',
           code: 'DANGLING_JUNCTION',
-          message: `Pneumatic junction ${comp.id} has only ${wiredCount} connected port(s).`,
+          message: `Junction ${comp.id} has only ${wiredCount} connected port(s).`,
           offendingIds: [comp.id],
-          suggestedFix: `Connect at least 2 pneumatic lines to ${comp.id} or remove it.`,
+          suggestedFix: `Connect at least 2 lines to ${comp.id} or remove it.`,
         });
       }
     } else if (comp.type === 'pneumatic_manifold') {

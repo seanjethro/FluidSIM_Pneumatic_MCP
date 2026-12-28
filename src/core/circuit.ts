@@ -8,7 +8,13 @@ import type { ValveActuationType } from './catalog';
 
 export type SheetSizePreset = 'DIN_A4_LANDSCAPE' | 'DIN_A3_LANDSCAPE' | 'DIN_A4_PORTRAIT';
 
-export type SheetDomain = 'electro-pneumatic' | 'pneumatic-only' | 'electrical-only';
+export type SheetDomain =
+  | 'electro-pneumatic'
+  | 'pneumatic-only'
+  | 'electrical-only'
+  | 'digital'
+  | 'grafcet'
+  | 'mixed';
 
 /** Full D4 reflection states matching FluidSIM 4.5 FLIPPED ∈ {0, 1, 2, 3}. */
 export type MirrorMode = 'none' | 'horizontal' | 'vertical' | 'both';
@@ -118,7 +124,7 @@ export interface ConnectionEdge {
   id: string;
   from: PortRef;
   to: PortRef;
-  domain: 'pneumatic' | 'electrical';
+  domain: 'pneumatic' | 'electrical' | 'digital' | 'grafcet';
   /** Auto-routed orthogonal polyline waypoints in mm (unified with FluidSIM .ct L segments). */
   waypoints?: Point2D[];
   /** Optional owning named net ID when expanded from CircuitNet. */
@@ -129,12 +135,12 @@ export interface ConnectionEdge {
 
 /**
  * First-class named shared net (IR v2/v3).
- * Automatically lowered into 3-gate PTriconnection / ETriconnection T-junction trees by lowerTopology.
+ * Automatically lowered into 3-gate PTriconnection / ETriconnection / DTriconnection / GTriconnection T-junction trees by lowerTopology.
  */
 export interface CircuitNet {
   id: string;
   name?: string;
-  domain: 'pneumatic' | 'electrical';
+  domain: 'pneumatic' | 'electrical' | 'digital' | 'grafcet';
   endpoints: PortRef[];
   /** Optional inline net terminators (e.g. exhaust silencer or blind plug on a shared exhaust/supply bus). */
   terminators?: PortTerminatorType[];

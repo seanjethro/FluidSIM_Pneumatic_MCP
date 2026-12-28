@@ -28,7 +28,8 @@ export function stepTimeDelayValves(
 ): void {
   for (const td of topology.timeDelays) {
     const delayMs = typeof td.params.delayMs === 'number' ? td.params.delayMs : 1000;
-    const pilotP = net.getPortPressure(pKey(td.id, '12'));
+    const sensePort = topology.portAdjacency.has(pKey(td.id, '12')) ? '12' : '1';
+    const pilotP = net.getPortPressure(pKey(td.id, sensePort));
     const cur = state.timeDelayElapsedMs[td.id] ?? 0;
     if (pilotP >= 1.5) {
       state.timeDelayElapsedMs[td.id] = Math.min(delayMs + 1000, cur + stepMs);

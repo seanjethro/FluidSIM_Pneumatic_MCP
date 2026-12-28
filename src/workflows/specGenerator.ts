@@ -723,9 +723,8 @@ function buildDirectPneumaticControl(
         label: `T${idx + 1}`,
         params: { delayMs: step.delayMs, normalState: 'NC' },
       });
-      connect('MANIFOLD_MAIN', '2', tdvId, '1', 'pneumatic');
+      connect(prevSignal.id, prevSignal.port, tdvId, '1', 'pneumatic');
       addExhaust(tdvId, '3');
-      connect(prevSignal.id, prevSignal.port, tdvId, '12', 'pneumatic');
       prevSignal = { id: tdvId, port: '2' };
       if (idx === steps.length - 1) {
         connectTrailingDwellGauge(`D${idx + 1}`, tdvId, '2', addComp, connect);
@@ -881,9 +880,8 @@ function buildPneumaticCascadeControl(
           label: `T_G${g + 1}_${sIdx + 1}`,
           params: { delayMs: step.delayMs, normalState: 'NC' },
         });
-        connect(busId, '2', tdvId, '1', 'pneumatic');
+        connect(curSignal.id, curSignal.port, tdvId, '1', 'pneumatic');
         addExhaust(tdvId, '3');
-        connect(curSignal.id, curSignal.port, tdvId, '12', 'pneumatic');
         curSignal = { id: tdvId, port: '2' };
         if (g === M - 1 && sIdx === group.length - 1) {
           connectTrailingDwellGauge(`C${g + 1}_${sIdx + 1}`, tdvId, '2', addComp, connect);

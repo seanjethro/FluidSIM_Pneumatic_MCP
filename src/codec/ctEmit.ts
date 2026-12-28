@@ -36,12 +36,14 @@ import {
 } from '../routing/wireRouter';
 import {
   computeSemanticFingerprint,
+  extractBinBlock,
   getScalarProp,
   parseCtBodyAst,
   sanitizeCtTextScalar,
   type PreservedCtSections,
 } from './ctAst';
 import { isDefaultA4Header, type CtCompressionProfile } from './ctBinaryCodec';
+import { emitMacroInstance, isMacroCatalogType } from './ctMacroEmitter';
 import { computePistonRodBoxMm, CtSymbolAllocator, isDirectionalValveType } from './ctSymbolLibrary';
 import { compileFluidSim45Valve } from './ctValveCompiler';
 
@@ -200,8 +202,10 @@ function buildComponentSolverProps(comp: ComponentNode): string[] {
       props.push(` S VOLUME F ${typeof p.volumeL === 'number' ? p.volumeL : 1.0}`);
       break;
     case 'time_delay_valve': {
+      const delayMs = typeof p.delayMs === 'number' ? p.delayMs : 1000;
       props.push(' S DELAY_TIME_FEST B T');
-      props.push(` S DELAY_TIME F ${typeof p.delayMs === 'number' ? p.delayMs : 1000}`);
+      props.push(` S DELAY_TIME F ${Math.max(0.01, Number((delayMs / 1000).toFixed(3)))}`);
+      props.push(` S _MCP_DELAY_MS F ${delayMs}`);
       const ns = String(p.normalState ?? 'NC').toUpperCase() === 'NO' ? 'NO' : 'NC';
       props.push(` S NORMAL_STATE S ${ns}`);
       break;
@@ -687,7 +691,12 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
     compRawCenter.set(comp.id, { cx: Math.round((x1 + x2) / 2), cy: Math.round((y1 + y2) / 2), x1, y1, x2, y2 });
   }
 
-  const manifoldBridgePairs: Array<{ portA: number; portB: number; kind: 'PLine' | 'ELine'; isAutoFanout?: boolean }> = [];
+  const manifoldBridgePairs: Array<{ portA: number; portB: number; kind: 'PLine' | 'ELine' | 'DLine' | 'GLine'; isAutoFanout?: boolean }> = [];
+  const macroConnections: Array<{ kind: 'PLine' | 'ELine' | 'DLine' | 'GLine'; portObjA: number; portObjB: number; props: string[] }> = [];
+  const extraDsdBlocks: string[] = [];
+  const extraBinBlocks: string[] = [];
+  const seenDsdHashes = new Set<string>();
+  const seenBinHashes = new Set<string>();
   // Match both pneumatic tees and ladder taps to the connected gate. Catalog
   // symbols such as pilot valves and coils often have off-centre ports.
   const placedById = new Map(laidOut.components.map(c => [c.id, c]));
@@ -707,10 +716,12 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
     const sz = symbolSize(comp);
     const baseW = sz.width;
     const baseH = sz.height;
+    const isNativeVerbatimComp = Boolean(proto?.nativeVerbatim);
     const rot = normalizeRotationDeg(comp.rotationDeg ?? comp.layout?.rotationDeg);
     const symRot = symbolRotation(comp);
+    const geomRot = isNativeVerbatimComp ? rot : symRot;
     const flip = mirrorToFlippedCode(comp.mirror ?? comp.layout?.mirror, comp.flipped ?? comp.layout?.flipped);
-    const tBox = transformBox(baseW, baseH, symRot, flip);
+    const tBox = transformBox(baseW, baseH, geomRot, flip);
     const lxMm = comp.layout?.x ?? 20;
     const lyMm = comp.layout?.y ?? 40;
     const x1 = mmToRawX(lxMm);
@@ -934,12 +945,37 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
       continue;
     }
 
-    // Special Case B: PTriconnection / ETriconnection -> strictly 3 gates (multi-fanout expands into 3-gate rail tap chains)
-    if (comp.type === 'pneumatic_junction' || comp.type === 'electrical_junction') {
-      const isElec = comp.type === 'electrical_junction';
-      const cls = isElec ? 'ETriconnection' : 'PTriconnection';
-      const connCls = isElec ? 'EConnection' : 'PConnection';
-      const lineKind: 'ELine' | 'PLine' = isElec ? 'ELine' : 'PLine';
+    // Special Case B: PTriconnection / ETriconnection / DTriconnection / GTriconnection -> strictly 3 gates (multi-fanout expands into 3-gate rail tap chains)
+    if (
+      comp.type === 'pneumatic_junction' ||
+      comp.type === 'electrical_junction' ||
+      comp.type === 'digital_junction' ||
+      comp.type === 'grafcet_junction'
+    ) {
+      const cls =
+        comp.type === 'electrical_junction'
+          ? 'ETriconnection'
+          : comp.type === 'digital_junction'
+            ? 'DTriconnection'
+            : comp.type === 'grafcet_junction'
+              ? 'GTriconnection'
+              : 'PTriconnection';
+      const connCls: 'PConnection' | 'EConnection' | 'DConnection' | 'GConnection' =
+        comp.type === 'electrical_junction'
+          ? 'EConnection'
+          : comp.type === 'digital_junction'
+            ? 'DConnection'
+            : comp.type === 'grafcet_junction'
+              ? 'GConnection'
+              : 'PConnection';
+      const lineKind: 'PLine' | 'ELine' | 'DLine' | 'GLine' =
+        comp.type === 'electrical_junction'
+          ? 'ELine'
+          : comp.type === 'digital_junction'
+            ? 'DLine'
+            : comp.type === 'grafcet_junction'
+              ? 'GLine'
+              : 'PLine';
 
       const activeIncident = (edgesByComp.get(comp.id) ?? []).filter((e) => !collapsedEdgeIds.has(e.id));
       const portUseCount = new Map<string, number>();
@@ -1197,6 +1233,47 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
       continue;
     }
 
+    // Special Case C: Official FluidSIM 4.5 composite macros (d_mod, d_mod2, twohand)
+    if (isMacroCatalogType(comp.type)) {
+      const macroOut = emitMacroInstance({
+        comp,
+        originX: x1,
+        originY: y1,
+        baseObjId: emittedObjects.length,
+        unitPerMm,
+        symAlloc,
+      });
+      if (macroOut) {
+        const hostIdx = emittedObjects.length;
+        for (const mo of macroOut.objects) {
+          pushObj(mo);
+        }
+        for (const mg of macroOut.gates) {
+          emittedGates.push(mg);
+        }
+        for (const mc of macroOut.connections) {
+          macroConnections.push(mc);
+        }
+        routingObstacles.push({
+          ownerId: hostIdx,
+          cls: macroOut.objects[0]?.cls ?? 'group',
+          x1,
+          y1,
+          x2: x1 + macroOut.widthRaw,
+          y2: y1 + macroOut.heightRaw,
+        });
+        labelableSymbols.push({
+          id: comp.id,
+          type: comp.type,
+          sectionLabel: comp.sectionLabel,
+          sectionCenterMm: comp.layout?.sectionCenterMm,
+          group: comp.group,
+          boxMm: { x: lxMm, y: lyMm, width: tBox.w, height: tBox.h },
+        });
+        continue;
+      }
+    }
+
     // Standard Component Emission (including standalone blind_plug / exhaust_silencer)
     if (comp.type === 'exhaust_silencer' || comp.type === 'blind_plug') {
       const cx = Math.round((x1 + x2) / 2);
@@ -1242,7 +1319,17 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
       cls = 'PEW';
     }
     const extraClassProps: string[] = [];
+    const isNativeVerbatim = Boolean(proto?.nativeVerbatim);
+    if (isNativeVerbatim && proto?.nativeTrailerDsdB64 && !seenDsdHashes.has(proto.nativeTrailerDsdB64)) {
+      seenDsdHashes.add(proto.nativeTrailerDsdB64);
+      extraDsdBlocks.push(Buffer.from(proto.nativeTrailerDsdB64, 'base64').toString('latin1'));
+    }
+    if (isNativeVerbatim && proto?.nativeTrailerBinB64 && !seenBinHashes.has(proto.nativeTrailerBinB64)) {
+      seenBinHashes.add(proto.nativeTrailerBinB64);
+      extraBinBlocks.push(Buffer.from(proto.nativeTrailerBinB64, 'base64').toString('latin1'));
+    }
     if (
+      isNativeVerbatim ||
       comp.type === 'pressure_switch_pew' ||
       (comp.type === 'pressure_switch_differential' && cls === 'PEW') ||
       comp.type === 'pressure_relief_valve' ||
@@ -1250,6 +1337,19 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
       comp.type === 'air_motor'
     ) {
       extraClassProps.push(` S _MCP_CATALOG_TYPE S ${comp.type}`);
+    }
+    if (isNativeVerbatim) {
+      extraClassProps.push(' S _MCP_NATIVE_VERBATIM B T');
+    }
+    if (comp.type === 'quick_exhaust_valve') {
+      const exh3 = embeddedExhByHostPort.get(`${comp.id}::3`);
+      if (exh3) {
+        extraClassProps.push(` S _MCP_EXH_3_ID S ${sanitizeCtTextScalar(exh3.exhId)}`);
+        extraClassProps.push(` S _MCP_EXH_3_EDGE_ID S ${sanitizeCtTextScalar(exh3.edgeId)}`);
+        if (exh3.label) {
+          extraClassProps.push(` S _MCP_EXH_3_LABEL S ${sanitizeCtTextScalar(exh3.label)}`);
+        }
+      }
     }
     if (comp.type === 'vacuum_suction_nozzle') {
       extraClassProps.push(` S _MCP_ORIG_ROT I ${rot}`);
@@ -1277,23 +1377,35 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
     const dxf1 = alloc.dxf1;
     const dxf2 = alloc.dxf2;
 
+    const dxfIndices = alloc.dxfIndices ?? (dxf1 !== undefined ? (dxf2 !== undefined ? [dxf1, dxf2] : [dxf1]) : []);
+    const dxfPropLines = dxfIndices.map((symIdx, pos) =>
+      pos === 0 ? ` S dxf_prim_list V ${symIdx}` : ` S dxf_prim_list${pos + 1} V ${symIdx}`,
+    );
+
     const designationOnly = isValve || comp.type.startsWith('cylinder_') || comp.type === 'swivel_drive';
-    const objProps: string[] = dedupeCtProps([
+    const rawObjProps: string[] = [
       ...commonMcpProps,
       ...(flip > 0 ? [` S FLIPPED I ${flip}`] : []),
       // A valve designation is display text. Only the actuation child owns the signal label.
-      ...(comp.label ? [` S ${designationOnly ? '_MCP_DESIGNATION' : 'label'} S ${sanitizeCtTextScalar(comp.label)}`] : []),
+      ...(comp.label ? [` S ${designationOnly || isNativeVerbatim ? '_MCP_DESIGNATION' : 'label'} S ${sanitizeCtTextScalar(comp.label)}`] : []),
       ...(cls === 'PSW1' ? [' F con_descr1 x_offset I -4', ' F con_descr1 y_offset I -10',
         ' F label_pos x_offset I -39936', ' F label_pos y_offset I -21504'] : []),
-      ...(dxf1 !== undefined ? [` S dxf_prim_list V ${dxf1}`] : []),
-      ...(dxf2 !== undefined ? [` S dxf_prim_list2 V ${dxf2}`] : []),
+      ...dxfPropLines,
       ...extraClassProps,
       ...(compiledValve
         ? [...compiledValve.props, ...compiledValve.conDescrProps]
-        : [...buildComponentSolverProps(comp), ...(proto?.defaultSolverProps ?? [])]),
-    ]);
+        : isNativeVerbatim
+          ? [...(proto?.defaultSolverProps ?? [])]
+          : [...buildComponentSolverProps(comp), ...(proto?.defaultSolverProps ?? [])]),
+    ];
+    // Preserve repeated `A <col>` rows on PART_LIST and exact verbatim prop lines on native entries
+    const objProps: string[] = isNativeVerbatim ? rawObjProps : dedupeCtProps(rawObjProps);
 
-    const col7FlipOffset = compiledValve ? compiledValve.flipOffset : 0;
+    const col7FlipOffset = compiledValve
+      ? compiledValve.flipOffset
+      : isNativeVerbatim
+        ? (proto?.nativeFlipOffset ?? 0)
+        : 0;
     const compObjId = pushObj({
       cls,
       x1,
@@ -1310,20 +1422,28 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
     const valveGeom = isValve ? computeValveGeometry(comp) : undefined;
     const useTwoGatePav1 =
       comp.type === 'vacuum_suction_nozzle' && !wiredPorts.has('3');
+    const useTwoGatePvs2 =
+      comp.type === 'quick_exhaust_valve' && !wiredPorts.has('3');
+    const useThreeGateTdv =
+      comp.type === 'time_delay_valve' && !wiredPorts.has('12');
     const useOneGatePsw1 =
       comp.type === 'pressure_switch_differential' && cls === 'PSW1';
     const gates = valveGeom
       ? valveGeom.gates
-      : useTwoGatePav1
+      : useTwoGatePav1 || useTwoGatePvs2
         ? (proto?.gates ?? [])
             .filter((g) => g.portName !== '3')
             .map((g, idx) => ({ ...g, gateIndex: idx + 1 }))
-        : useOneGatePsw1
-          ? (proto?.gates ?? []).filter((g) => g.portName === 'P1')
-          : (proto?.gates ?? []);
+        : useThreeGateTdv
+          ? (proto?.gates ?? [])
+              .filter((g) => g.portName !== '12')
+              .map((g, idx) => ({ ...g, gateIndex: idx + 1 }))
+          : useOneGatePsw1
+            ? (proto?.gates ?? []).filter((g) => g.portName === 'P1')
+            : (proto?.gates ?? []);
     for (const g of gates) {
-      const tPos = transformPoint(g.offsetMm.x, g.offsetMm.y, baseW, baseH, emittedRot, flip);
-      const tNorm = transformNormal(g.normal, emittedRot, flip);
+      const tPos = transformPoint(g.offsetMm.x, g.offsetMm.y, baseW, baseH, geomRot, flip);
+      const tNorm = transformNormal(g.normal, geomRot, flip);
       const px = x1 + Math.round(tPos.x * unitPerMm);
       const py = y1 + Math.round(tPos.y * unitPerMm);
 
@@ -1368,15 +1488,19 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
         }
       }
 
+      const gateNativeProps = 'nativeProps' in g ? g.nativeProps : undefined;
+      const isTdvInternalExhaust = comp.type === 'time_delay_valve' && g.portName === '3' && !embedded && !wiredPorts.has('3');
       const portProps =
-        g.connClass === 'PConnection'
-          ? buildPConnectionProps({
-              exType: embedded ? embedded.exType : 'EX0',
-              closed: embedded ? embedded.closed : false,
-              hidden: isHiddenPilot,
-              extraProps: extraPortProps,
-            })
-          : extraPortProps;
+        isNativeVerbatim && gateNativeProps && gateNativeProps.length > 0
+          ? [...gateNativeProps, ...extraPortProps]
+          : g.connClass === 'PConnection'
+            ? buildPConnectionProps({
+                exType: embedded ? embedded.exType : isTdvInternalExhaust ? 'EX3' : 'EX0',
+                closed: embedded ? embedded.closed : false,
+                hidden: isHiddenPilot,
+                extraProps: extraPortProps,
+              })
+            : extraPortProps;
 
       const pid = pushObj({
         cls: g.connClass,
@@ -1724,7 +1848,7 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
   const routingEdges: CtRoutingEdge[] = [];
   const edgeMetaByKey = new Map<
     string,
-    { kind: 'PLine' | 'ELine'; fromPid: number; toPid: number; edgeId?: string; isManifoldLink?: boolean; isAutoFanoutBridge?: boolean }
+    { kind: 'PLine' | 'ELine' | 'DLine' | 'GLine'; fromPid: number; toPid: number; edgeId?: string; isManifoldLink?: boolean; isAutoFanoutBridge?: boolean }
   >();
 
   for (let i = 0; i < manifoldBridgePairs.length; i++) {
@@ -1736,7 +1860,7 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
 
   const pendingEdges: Array<{
     key: string;
-    kind: 'PLine' | 'ELine';
+    kind: 'PLine' | 'ELine' | 'DLine' | 'GLine';
     fromPid: number;
     toPid: number;
     edgeId: string;
@@ -1757,7 +1881,14 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
     if (fromPid === undefined || toPid === undefined) continue;
     pendingEdges.push({
       key: edge.id,
-      kind: edge.domain === 'electrical' ? 'ELine' : 'PLine',
+      kind:
+        edge.domain === 'electrical'
+          ? 'ELine'
+          : edge.domain === 'digital'
+            ? 'DLine'
+            : edge.domain === 'grafcet'
+              ? 'GLine'
+              : 'PLine',
       fromPid,
       toPid,
       edgeId: edge.id,
@@ -1803,8 +1934,22 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
     }
 
     const isElec = origPort.cls === 'EConnection';
-    const cls = isElec ? 'ETriconnection' : 'PTriconnection';
-    const lineKind: 'ELine' | 'PLine' = isElec ? 'ELine' : 'PLine';
+    const isDigital = origPort.cls === 'DConnection';
+    const isGrafcet = origPort.cls === 'GConnection';
+    const cls = isElec
+      ? 'ETriconnection'
+      : isDigital
+        ? 'DTriconnection'
+        : isGrafcet
+          ? 'GTriconnection'
+          : 'PTriconnection';
+    const lineKind: 'ELine' | 'PLine' | 'DLine' | 'GLine' = isElec
+      ? 'ELine'
+      : isDigital
+        ? 'DLine'
+        : isGrafcet
+          ? 'GLine'
+          : 'PLine';
     const half = 6144;
     const nx = origPort.exitNormal === 'E' ? 1 : origPort.exitNormal === 'W' ? -1 : 0;
     const ny = origPort.exitNormal === 'S' ? 1 : origPort.exitNormal === 'N' ? -1 : 0;
@@ -1881,7 +2026,7 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
           rot: 0,
           flip: 0,
           flags: 6553603,
-          props: isElec ? [] : buildPConnectionProps({ exType: 'EX0' }),
+          props: isElec || isDigital || isGrafcet ? [] : buildPConnectionProps({ exType: 'EX0' }),
         });
         emittedGates.push({ gateNum: g + 1, parentId: jId, childId: pid });
         routingPorts.set(pid, { objId: pid, parentId: jId, cls: portCls, cx: sx, cy: sy, hidden: false, exitNormal: gNorms[g] });
@@ -2049,10 +2194,30 @@ export function serializeDocumentToCtContainer(doc: CircuitDocument): {
   for (const cl of connectionLines) {
     bodyLines.push(cl);
   }
+  for (const mc of macroConnections) {
+    bodyLines.push(`CON ${mc.kind} ${mc.portObjA} ${mc.portObjB}`);
+    for (const p of mc.props) bodyLines.push(p);
+  }
 
   const symBlock = symAlloc.toTrailerSection() || 'BEGINSYM\nENDSYM\n';
-  const dsdContent = preserved?.preservedDsdBlock ? `${preserved.preservedDsdBlock}\n` : '';
-  const trailerText = `ENDCT\nBEGINDSD\n${dsdContent}ENDDSD\n${symBlock}`;
+  const dsdParts: string[] = [];
+  if (preserved?.preservedDsdBlock) dsdParts.push(preserved.preservedDsdBlock);
+  for (const extraDsd of extraDsdBlocks) {
+    if (!preserved?.preservedDsdBlock?.includes(extraDsd.slice(0, 40))) {
+      dsdParts.push(extraDsd);
+    }
+  }
+  const dsdContent = dsdParts.length > 0 ? `${dsdParts.join('\n')}\n` : '';
+  const preservedBin = preserved?.preservedBinBlockB64
+    ? Buffer.from(preserved.preservedBinBlockB64, 'base64').toString('latin1')
+    : undefined;
+  const binParts: string[] = [];
+  if (preservedBin) binParts.push(preservedBin);
+  for (const extraBin of extraBinBlocks) {
+    if (!preservedBin) binParts.push(extraBin);
+  }
+  const binBlock = binParts.length > 0 ? `BEGINBIN\n${binParts.join('')}ENDBIN\n` : '';
+  const trailerText = `ENDCT\nBEGINDSD\n${dsdContent}ENDDSD\n${symBlock}${binBlock}`;
   const isA3 = sheetWidthMm > 300 || (sheetWidthMm > 225 && sheetHeightMm > 225);
   const keepHeader =
     preserved &&

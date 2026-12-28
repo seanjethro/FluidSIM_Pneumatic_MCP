@@ -119,7 +119,10 @@ export function parseIrJsonDocument(raw: unknown, filePath = ''): CircuitDocumen
       return {
         id: n.id,
         ...(n.name ? { name: n.name } : {}),
-        domain: n.domain === 'electrical' ? 'electrical' : 'pneumatic',
+        domain:
+          n.domain === 'electrical' || n.domain === 'digital' || n.domain === 'grafcet'
+            ? n.domain
+            : 'pneumatic',
         endpoints: n.endpoints.map((ep) => ({
           componentId: String(ep.componentId),
           port: String(ep.port),

@@ -49,10 +49,16 @@ const categoryEnumSchema = z.enum([
   'flow_pressure_logic',
   'vacuum',
   'measuring',
+  'pneumatic_valve_group',
   'electrical_power',
   'electrical_switch',
   'electrical_relay',
   'electrical_actuator',
+  'electrical_control',
+  'digital_logic',
+  'easyport_dde',
+  'grafcet',
+  'misc_annotation',
 ]);
 
 const sheetSizeEnumSchema = z.enum([
@@ -61,7 +67,14 @@ const sheetSizeEnumSchema = z.enum([
   'DIN_A3_LANDSCAPE',
 ]);
 
-const sheetDomainEnumSchema = z.enum(['electro-pneumatic', 'pneumatic-only']);
+const sheetDomainEnumSchema = z.enum([
+  'electro-pneumatic',
+  'pneumatic-only',
+  'electrical-only',
+  'digital',
+  'grafcet',
+  'mixed',
+]);
 
 const mirrorEnumSchema = z.enum(['none', 'horizontal', 'vertical', 'both']);
 const portTerminatorEnumSchema = z.enum(['exhaust_silencer', 'blind_plug', 'none']);
@@ -74,7 +87,7 @@ const portTerminatorEntrySchema = z.object({
 const circuitNetSchema = z.object({
   id: z.string().min(1).max(256).describe('Unique net ID.'),
   name: z.string().max(256).optional().describe('Net label.'),
-  domain: z.enum(['pneumatic', 'electrical']).default('pneumatic').describe('Net domain.'),
+  domain: z.enum(['pneumatic', 'electrical', 'digital', 'grafcet']).default('pneumatic').describe('Net domain.'),
   endpoints: z.array(portRefSchema).min(2).max(200).describe('Ports joined on this net (auto-lowered to 3-gate T-trees).'),
   terminators: z.array(z.enum(['exhaust_silencer', 'blind_plug'])).max(16).optional().describe('Net terminators.'),
 });
@@ -203,8 +216,8 @@ export const workspaceStatusInputShape = {
 export const catalogSearchInputShape = {
   query: z.string().optional().describe('Search keyword (type, name, description, keywords).'),
   category: categoryEnumSchema.optional(),
-  domain: z.enum(['pneumatic', 'electrical', 'hybrid']).optional(),
-  portCount: z.number().int().min(1).max(16).optional(),
+  domain: z.enum(['pneumatic', 'electrical', 'hybrid', 'digital', 'grafcet', 'misc']).optional(),
+  portCount: z.number().int().min(0).max(32).optional(),
   actuationType: z.string().optional().describe('Filter valves supporting actuation.'),
   cursor: z.string().optional(),
   limit: z.number().int().min(1).max(100).optional().describe('Max results per page (default 50).'),
@@ -229,7 +242,7 @@ export const circuitGetLabelMapInputShape = {
 
 export const circuitQueryComponentsInputShape = {
   path: z.string().min(1).describe('Circuit file path.'),
-  domain: z.enum(['pneumatic', 'electrical', 'hybrid']).optional(),
+  domain: z.enum(['pneumatic', 'electrical', 'hybrid', 'digital', 'grafcet', 'misc']).optional(),
   category: categoryEnumSchema.optional(),
   label: z.string().optional(),
   type: z.string().optional(),

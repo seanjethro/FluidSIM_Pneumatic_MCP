@@ -24,6 +24,7 @@ import { isForbiddenProtoKey } from '../core/safeMap';
 import { getFluidSim45Prototype } from '../registry/fluidsim45Registry';
 import {
   computeSemanticFingerprint,
+  extractBinBlock,
   extractDsdBlock,
   getBoolProp,
   getCompLabelProp,
@@ -152,7 +153,15 @@ function parseSafeParamsJson(rawB64: string | undefined): Record<string, number 
   }
 }
 
-const PORT_CLASSES = new Set(['PConnection', 'EConnection', 'UEConnection', 'UMConnection']);
+const PORT_CLASSES = new Set([
+  'PConnection',
+  'EConnection',
+  'UEConnection',
+  'UMConnection',
+  'UPEConnection',
+  'DConnection',
+  'GConnection',
+]);
 const DECORATIVE_CLASSES = new Set(['CAD_RECT', 'text', 'hupe']);
 
 export function parseCtContainerToDocument(
@@ -268,7 +277,10 @@ export function parseCtContainerToDocument(
 
   for (const obj of ast.objects) {
     const objIdx = obj.idx;
-    if (obj.cls === 'R_SCHALT') continue;
+    if (obj.cls === 'R_SCHALT') {
+      if (getScalarProp(obj.props, '_MCP_CATALOG_TYPE') !== 'distance_rule_symbol') continue;
+    }
+    if (getScalarProp(obj.props, '_MCP_MACRO_MEMBER')) continue;
 
     // Handle standalone unattached PConnection terminators (exhaust_silencer / blind_plug)
     if (PORT_CLASSES.has(obj.cls)) {
@@ -304,7 +316,7 @@ export function parseCtContainerToDocument(
       continue;
     }
 
-    if (obj.cls === 'text') {
+    if (obj.cls === 'text' && getScalarProp(obj.props, '_MCP_CATALOG_TYPE') !== 'misc_text_component') {
       if (getScalarProp(obj.props, '_MCP_LABEL_FOR')) {
         continue;
       }
@@ -332,7 +344,7 @@ export function parseCtContainerToDocument(
       continue;
     }
 
-    if (DECORATIVE_CLASSES.has(obj.cls)) {
+    if (DECORATIVE_CLASSES.has(obj.cls) && !getScalarProp(obj.props, '_MCP_CATALOG_TYPE')) {
       preservedDecorativeObjects.push([obj.headerLine, ...obj.props].join('\n'));
       continue;
     }
@@ -405,11 +417,21 @@ export function parseCtContainerToDocument(
 
     const elecRailOwner = getScalarProp(obj.props, '_MCP_ELEC_RAIL_OWNER');
     const elecRailType = getScalarProp(obj.props, '_MCP_ELEC_RAIL_TYPE');
-    if (elecRailOwner && elecRailType && (obj.cls === 'ETriconnection' || obj.cls === 'PTriconnection')) {
+    if (
+      elecRailOwner &&
+      elecRailType &&
+      (obj.cls === 'ETriconnection' ||
+        obj.cls === 'PTriconnection' ||
+        obj.cls === 'DTriconnection' ||
+        obj.cls === 'GTriconnection')
+    ) {
       compIdByObjIdx.set(objIdx, elecRailOwner);
       compTypeByObjIdx.set(objIdx, elecRailType);
       if (
-        (elecRailType === 'electrical_junction' || elecRailType === 'pneumatic_junction') &&
+        (elecRailType === 'electrical_junction' ||
+          elecRailType === 'pneumatic_junction' ||
+          elecRailType === 'digital_junction' ||
+          elecRailType === 'grafcet_junction') &&
         !manifoldIdSet.has(elecRailOwner)
       ) {
         const lbl = getCompLabelProp(obj.props);
@@ -430,7 +452,23 @@ export function parseCtContainerToDocument(
 
     let node: ComponentNode | null = null;
 
-    if (customType) {
+    const isNativeVerbatimHint =
+      Boolean(catalogTypeHint && getFluidSim45Prototype(catalogTypeHint)?.nativeVerbatim) ||
+      getBoolProp(obj.props, '_MCP_NATIVE_VERBATIM') ||
+      getBoolProp(obj.props, '_MCP_MACRO_HOST');
+
+    if (isNativeVerbatimHint && catalogTypeHint) {
+      const lbl = getCompLabelProp(obj.props);
+      node = {
+        id,
+        type: catalogTypeHint,
+        ...(lbl ? { label: lbl } : {}),
+        params: parseSafeParamsJson(customParamsJson),
+        ...(rotDeg !== 0 ? { rotationDeg: rotDeg } : {}),
+        layout,
+        rawMetadata,
+      };
+    } else if (customType) {
       const parsedParams = parseSafeParamsJson(customParamsJson);
       const lbl = getCompLabelProp(obj.props);
       const actLRaw = getScalarProp(obj.props, '_MCP_ACT_L');
@@ -919,7 +957,13 @@ export function parseCtContainerToDocument(
       obj.cls === 'TimeDelayValveP' ||
       obj.cls === 'TimerValveP'
     ) {
-      const delayMs = getNumberProp(obj.props, 'DELAY_TIME', getNumberProp(obj.props, 'T_V', 1000));
+      const rawDelayMs = getNumberProp(obj.props, '_MCP_DELAY_MS', NaN);
+      const rawDelay = getNumberProp(obj.props, 'DELAY_TIME', getNumberProp(obj.props, 'T_V', 3));
+      const delayMs = Number.isFinite(rawDelayMs)
+        ? rawDelayMs
+        : rawDelay <= 60
+          ? Math.round(rawDelay * 1000)
+          : rawDelay;
       const normalState = (getScalarProp(obj.props, 'NORMAL_STATE') ?? '').toUpperCase() === 'NO' ? 'NO' : 'NC';
       const lbl = getCompLabelProp(obj.props);
       node = {
@@ -964,6 +1008,12 @@ export function parseCtContainerToDocument(
     } else if (obj.cls === 'ETriconnection') {
       const lbl = getCompLabelProp(obj.props);
       node = { id, type: 'electrical_junction', ...(lbl ? { label: lbl } : {}), params: {}, layout, rawMetadata };
+    } else if (obj.cls === 'DTriconnection') {
+      const lbl = getCompLabelProp(obj.props);
+      node = { id, type: 'digital_junction', ...(lbl ? { label: lbl } : {}), params: {}, layout, rawMetadata };
+    } else if (obj.cls === 'GTriconnection') {
+      const lbl = getCompLabelProp(obj.props);
+      node = { id, type: 'grafcet_junction', ...(lbl ? { label: lbl } : {}), params: {}, layout, rawMetadata };
     } else if (
       obj.cls === 'E_S011' ||
       obj.cls === 'E_S031' ||
@@ -1262,7 +1312,7 @@ export function parseCtContainerToDocument(
     portA: string,
     compIdB: string,
     portB: string,
-    domain: 'pneumatic' | 'electrical',
+    domain: 'pneumatic' | 'electrical' | 'digital' | 'grafcet',
     preferredId: string,
     waypoints?: Array<{ x: number; y: number }>,
   ): void => {
@@ -1395,6 +1445,7 @@ export function parseCtContainerToDocument(
   for (const con of ast.connections) {
     if (getBoolProp(con.props, '_MCP_MANIFOLD_LINK')) continue;
     if (getBoolProp(con.props, '_MCP_AUTO_FANOUT_BRIDGE')) continue;
+    if (getBoolProp(con.props, '_MCP_MACRO_LINK')) continue;
 
     const epA = resolveEndpoint(con.portObjA);
     const epB = resolveEndpoint(con.portObjB);
@@ -1414,14 +1465,22 @@ export function parseCtContainerToDocument(
           ? extractPortObjSegments(epA.portObj)
           : extractPortObjSegments(epB.portObj);
 
-    const domain: 'pneumatic' | 'electrical' =
+    const domain: 'pneumatic' | 'electrical' | 'digital' | 'grafcet' =
       con.kind === 'PLine'
         ? 'pneumatic'
         : con.kind === 'ELine'
           ? 'electrical'
-          : epA.portObj?.cls === 'PConnection'
-            ? 'pneumatic'
-            : 'electrical';
+          : con.kind === 'DLine'
+            ? 'digital'
+            : con.kind === 'GLine'
+              ? 'grafcet'
+              : epA.portObj?.cls === 'PConnection'
+                ? 'pneumatic'
+                : epA.portObj?.cls === 'DConnection'
+                  ? 'digital'
+                  : epA.portObj?.cls === 'GConnection'
+                    ? 'grafcet'
+                    : 'electrical';
 
     let waypoints: Array<{ x: number; y: number }> | undefined;
     if (portSegs.length > 0) {
@@ -1503,10 +1562,24 @@ export function parseCtContainerToDocument(
     if (getScalarProp(obj.props, '_MCP_EXH_BUS_PORT')) continue;
     if (!parentByChild.has(obj.idx)) continue;
     if (connectedPortObjIndices.has(obj.idx)) continue;
+    const parentRef = parentByChild.get(obj.idx)!;
+    const parentObjForTerm = objByIdx.get(parentRef.parentId);
+    const exType = getScalarProp(obj.props, 'ex_type') ?? '';
+    const isTdvInternalExhaust =
+      parentObjForTerm?.cls === 'TimerClosedP' &&
+      exType === 'EX3' &&
+      !getScalarProp(obj.props, '_MCP_EXH_ID');
+    if (
+      isTdvInternalExhaust ||
+      (parentObjForTerm &&
+        (getBoolProp(parentObjForTerm.props, '_MCP_NATIVE_VERBATIM') ||
+          Boolean(getScalarProp(parentObjForTerm.props, '_MCP_MACRO_MEMBER'))))
+    ) {
+      continue;
+    }
 
     const ep = resolveEndpoint(obj.idx);
     if (!ep) continue;
-    const exType = getScalarProp(obj.props, 'ex_type') ?? '';
     const isClosed = getBoolProp(obj.props, 'closed');
     const exhId = getScalarProp(obj.props, '_MCP_EXH_ID');
     const exhEdgeId = getScalarProp(obj.props, '_MCP_EXH_EDGE_ID');
@@ -1644,9 +1717,9 @@ export function parseCtContainerToDocument(
     }
   }
 
-  // PAV1 embedded exhaust port 3 silencer
+  // PAV1 & PVS2 embedded exhaust port 3 silencer
   for (const obj of ast.objects) {
-    if (obj.cls !== 'PAV1') continue;
+    if (obj.cls !== 'PAV1' && obj.cls !== 'PVS2') continue;
     const exh3Id = getScalarProp(obj.props, '_MCP_EXH_3_ID');
     if (!exh3Id) continue;
     const ownerCompId = compIdByObjIdx.get(obj.idx);
@@ -1746,6 +1819,7 @@ export function parseCtContainerToDocument(
   });
 
   const preservedDsdBlock = extractDsdBlock(container.trailerText);
+  const preservedBinBlock = extractBinBlock(container.trailerText);
   const preservedSections: PreservedCtSections = {
     kind: 'fluidsim-4.5-ct',
     headerLinesB64: container.headerLinesB64,
@@ -1756,6 +1830,7 @@ export function parseCtContainerToDocument(
     ...(container.previewOrder !== undefined ? { previewOrder: container.previewOrder } : {}),
     trailerText: container.trailerText,
     ...(preservedDsdBlock !== undefined ? { preservedDsdBlock } : {}),
+    ...(preservedBinBlock !== undefined ? { preservedBinBlockB64: Buffer.from(preservedBinBlock, 'latin1').toString('base64') } : {}),
     originalCtBody: container.ctBody,
     originalSemanticFingerprint,
     preservedDecorativeObjects,

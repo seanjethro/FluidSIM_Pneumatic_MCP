@@ -34,7 +34,7 @@ export interface RawCtGate {
 }
 
 export interface RawCtConnection {
-  kind: 'PLine' | 'ELine' | 'line';
+  kind: 'PLine' | 'ELine' | 'DLine' | 'GLine' | 'line';
   portObjA: number;
   portObjB: number;
   rawLine: string;
@@ -59,6 +59,7 @@ export interface PreservedCtSections {
   previewOrder?: Array<'fs' | 'co'>;
   trailerText: string;
   preservedDsdBlock?: string;
+  preservedBinBlockB64?: string;
   originalCtBody: string;
   originalSemanticFingerprint: string;
   preservedDecorativeObjects?: string[];
@@ -113,6 +114,18 @@ export function extractDsdBlock(trailerText: string): string | undefined {
   return m[2].length > 0 ? m[2] : undefined;
 }
 
+export function extractBinBlock(trailerText: string): string | undefined {
+  const idx = trailerText.indexOf('BEGINBIN\n');
+  const idxCr = idx < 0 ? trailerText.indexOf('BEGINBIN\r\n') : idx;
+  if (idxCr < 0) return undefined;
+  const endToken = 'ENDBIN';
+  const endIdx = trailerText.indexOf(endToken, idxCr);
+  if (endIdx < 0) return undefined;
+  const startBody = trailerText.indexOf('\n', idxCr) + 1;
+  const content = trailerText.slice(startBody, endIdx);
+  return content.length > 0 ? content : undefined;
+}
+
 export function parseCtBodyAst(ctBody: string): ParsedCtBodyAst {
   const preambleLines: string[] = [];
   const objects: RawCtObject[] = [];
@@ -142,7 +155,7 @@ export function parseCtBodyAst(ctBody: string): ParsedCtBodyAst {
     curCon = null;
 
     const objMatch = line.match(
-      /^([A-Za-z0-9_]+)\s+O(\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)(.*)$/,
+      /^([A-Za-z0-9_+]+)\s+O(\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)(.*)$/,
     );
     if (objMatch) {
       curObj = {
@@ -174,10 +187,18 @@ export function parseCtBodyAst(ctBody: string): ParsedCtBodyAst {
       continue;
     }
 
-    const conMatch = line.match(/^CON\s+(PLine|ELine|SLine)\s+(\d+)\s+(\d+)(?:\s.*)?$/);
+    const conMatch = line.match(/^CON\s+(PLine|ELine|DLine|GLine|SLine)\s+(\d+)\s+(\d+)(?:\s.*)?$/);
     if (conMatch) {
+      const k = conMatch[1];
       curCon = {
-        kind: conMatch[1] === 'PLine' ? 'PLine' : 'ELine',
+        kind:
+          k === 'PLine'
+            ? 'PLine'
+            : k === 'DLine'
+              ? 'DLine'
+              : k === 'GLine'
+                ? 'GLine'
+                : 'ELine',
         portObjA: Number(conMatch[2]),
         portObjB: Number(conMatch[3]),
         rawLine: line,

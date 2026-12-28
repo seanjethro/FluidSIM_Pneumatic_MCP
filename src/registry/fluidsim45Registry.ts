@@ -21,13 +21,21 @@ import type {
 import { FS_UNIT_PER_MM, type SymPrimitive } from '../core/d4Transform';
 import { createNullProtoRecord, hasOwn } from '../core/safeMap';
 import { NATIVE_DXF_SYMBOLS } from './nativeDxfSymbols';
+import { GENERATED_LIBRARY_ENTRIES } from './generatedLibrary';
 
 export interface PrototypeGateDef {
   /** 1-based FluidSIM gate index (gate1, gate2, ...). */
   gateIndex: number;
   /** Semantic port name (ISO 1219 / IEC) or undefined for internal valve pins. */
   portName?: string;
-  connClass: 'PConnection' | 'EConnection' | 'UEConnection' | 'UMConnection';
+  connClass:
+    | 'PConnection'
+    | 'EConnection'
+    | 'UEConnection'
+    | 'UMConnection'
+    | 'UPEConnection'
+    | 'DConnection'
+    | 'GConnection';
   domain: PortDomain;
   role: PortRole;
   required: boolean;
@@ -35,6 +43,8 @@ export interface PrototypeGateDef {
   offsetMm: { x: number; y: number };
   /** Outward port exit normal at rot=0, FLIPPED=0. */
   normal: PortNormal;
+  /** Optional verbatim FluidSIM 4.5 gate properties extracted from official sym/*.ct. */
+  nativeProps?: readonly string[];
 }
 
 export interface FluidSim45Prototype {
@@ -42,6 +52,16 @@ export interface FluidSim45Prototype {
   fluidsimClass: string;
   symSource: string;
   verified: boolean;
+  /** True when auto-generated verbatim from official FluidSIM 4.5 sym/*.ct. */
+  nativeVerbatim?: boolean;
+  /** Native canonical object rotation in degrees from official sym/*.ct (when non-zero). */
+  nativeRot?: number;
+  /** Native column-7 flip offset from official sym/*.ct (e.g. -12288 on WV_6). */
+  nativeFlipOffset?: number;
+  /** True for multi-object composite macros (d_mod, d_mod2, twohand). */
+  isMacro?: boolean;
+  /** True for zero-gate annotation/diagram/CAD/frame objects. */
+  isAnnotation?: boolean;
   /** Exact canonical bounding box at rot=0, FLIPPED=0 in mm. */
   sizeMm: { width: number; height: number };
   gdiFlags: number;
@@ -55,6 +75,12 @@ export interface FluidSim45Prototype {
   symPrimitives2?: readonly SymPrimitive[];
   nativeSymLines1?: readonly string[];
   nativeSymLines2?: readonly string[];
+  /** Complete ordered SYM primitive lists (`dxf_prim_list`, `dxf_prim_list2`, ..., `dxf_prim_list16`). */
+  nativeSymLists?: readonly (readonly string[])[];
+  /** Verbatim DSD trailer payload (base64 Latin-1) for DXF/diagram components. */
+  nativeTrailerDsdB64?: string;
+  /** Verbatim BIN trailer payload (base64 Latin-1) for BITMAP components. */
+  nativeTrailerBinB64?: string;
 }
 
 export interface RegistryComponentEntry extends FluidSim45Prototype {
@@ -1120,7 +1146,7 @@ const REGISTRY_ENTRIES: readonly RegistryComponentEntry[] = [
       { gateIndex: 1, portName: '1', connClass: 'PConnection', domain: 'pneumatic', role: 'supply', required: true, offsetMm: { x: 18, y: 12 }, normal: 'S' },
       { gateIndex: 2, portName: '2', connClass: 'PConnection', domain: 'pneumatic', role: 'working', required: true, offsetMm: { x: 18, y: 0 }, normal: 'N' },
       { gateIndex: 3, portName: '3', connClass: 'PConnection', domain: 'pneumatic', role: 'exhaust', required: false, offsetMm: { x: 22, y: 10 }, normal: 'S' },
-      { gateIndex: 4, portName: '12', connClass: 'PConnection', domain: 'pneumatic', role: 'pilot', required: true, offsetMm: { x: 0, y: 8 }, normal: 'W' },
+      { gateIndex: 4, portName: '12', connClass: 'PConnection', domain: 'pneumatic', role: 'pilot', required: false, offsetMm: { x: 0, y: 8 }, normal: 'W' },
     ],
     defaultSolverProps: [' S NN_FLOW_FEST B T', ' S NN_FLOW F 50'],
     symPrimitives: [
@@ -1891,10 +1917,15 @@ const REGISTRY_ENTRIES: readonly RegistryComponentEntry[] = [
 // DERIVED EXPORTS (Prototypes + Catalog + Lookups + Integrity Audit)
 // =========================================================================
 
+const ALL_REGISTRY_ENTRIES: readonly RegistryComponentEntry[] = [
+  ...REGISTRY_ENTRIES,
+  ...(GENERATED_LIBRARY_ENTRIES as unknown as readonly RegistryComponentEntry[]),
+];
+
 const REGISTRY_BY_TYPE: Record<string, RegistryComponentEntry> = createNullProtoRecord();
 const PROTOTYPES_BY_TYPE: Record<string, FluidSim45Prototype> = createNullProtoRecord();
 
-for (const entry of REGISTRY_ENTRIES) {
+for (const entry of ALL_REGISTRY_ENTRIES) {
   const native = NATIVE_DXF_SYMBOLS[entry.catalogType];
   const merged: RegistryComponentEntry = native
     ? {
@@ -1910,10 +1941,10 @@ for (const entry of REGISTRY_ENTRIES) {
 export const FLUIDSIM45_PROTOTYPES: Readonly<Record<string, FluidSim45Prototype>> = PROTOTYPES_BY_TYPE;
 
 export const DXF_SYMBOL_REQUIRED_CLASSES: ReadonlySet<string> = new Set(
-  REGISTRY_ENTRIES.filter((e) => e.usesDxfSym).map((e) => e.fluidsimClass),
+  ALL_REGISTRY_ENTRIES.filter((e) => e.usesDxfSym).map((e) => e.fluidsimClass),
 );
 
-export const PNEUMATICS_45_CATALOG: readonly CatalogComponentDef[] = REGISTRY_ENTRIES.map((entry) => {
+export const PNEUMATICS_45_CATALOG: readonly CatalogComponentDef[] = ALL_REGISTRY_ENTRIES.map((entry) => {
   const ports: PortDefinition[] = entry.gates
     .filter((g): g is typeof g & { portName: string } => Boolean(g.portName))
     .map((g) => ({
@@ -1956,7 +1987,7 @@ export function getFluidSim45Prototype(catalogType: string): FluidSim45Prototype
 }
 
 export function getPrototypeByFluidSimClass(cls: string): FluidSim45Prototype | undefined {
-  return REGISTRY_ENTRIES.find((p) => p.fluidsimClass === cls);
+  return ALL_REGISTRY_ENTRIES.find((p) => p.fluidsimClass === cls);
 }
 
 export function getCatalogComponent(type: string): CatalogComponentDef | undefined {
@@ -2031,7 +2062,7 @@ export function checkCatalogIntegrity(): { ok: boolean; count: number; issues: s
   const issues: string[] = [];
   const seenTypes = new Set<string>();
 
-  for (const entry of REGISTRY_ENTRIES) {
+  for (const entry of ALL_REGISTRY_ENTRIES) {
     if (seenTypes.has(entry.catalogType)) {
       issues.push(`Duplicate catalog type: ${entry.catalogType}`);
     }
@@ -2043,13 +2074,13 @@ export function checkCatalogIntegrity(): { ok: boolean; count: number; issues: s
     if (!Number.isFinite(entry.sizeMm.width) || entry.sizeMm.width <= 0 || !Number.isFinite(entry.sizeMm.height) || entry.sizeMm.height <= 0) {
       issues.push(`Invalid sizeMm for "${entry.catalogType}"`);
     }
-    if (entry.gates.length === 0) {
+    if (entry.gates.length === 0 && !entry.isMacro && !entry.isAnnotation && entry.nativeSymGateCount !== 0) {
       issues.push(`Zero gates on "${entry.catalogType}"`);
     }
-    if (entry.usesDxfSym && entry.symPrimitives.length === 0) {
+    if (entry.usesDxfSym && entry.symPrimitives.length === 0 && (!entry.nativeSymLists || entry.nativeSymLists.length === 0)) {
       issues.push(`usesDxfSym=true but symPrimitives empty on "${entry.catalogType}"`);
     }
-    if (entry.usesDxfSym2 && (!entry.symPrimitives2 || entry.symPrimitives2.length === 0)) {
+    if (entry.usesDxfSym2 && (!entry.symPrimitives2 || entry.symPrimitives2.length === 0) && (!entry.nativeSymLists || entry.nativeSymLists.length < 2)) {
       issues.push(`usesDxfSym2=true but symPrimitives2 empty on "${entry.catalogType}"`);
     }
   }

@@ -731,8 +731,12 @@ export function verifyCtValveSolverInvariants(ctBody: string): ValveSolverInvari
 
   for (const obj of ast.objects) {
     if (obj.cls === 'WV_2' || obj.cls === 'WV_3' || obj.cls === 'WV_4' || obj.cls === 'WV_5') {
-      checkedValves++;
       const joined = obj.props.join('\n');
+      // Verbatim official sym/*.ct preset valves & composite macro members carry native FluidSIM state verbatim
+      if (joined.includes('S _MCP_NATIVE_VERBATIM B T') || joined.includes('S _MCP_MACRO_MEMBER S ')) {
+        continue;
+      }
+      checkedValves++;
       for (const req of REQUIRED_VALVE_SOLVER_PROPS) {
         if (!joined.includes(req)) {
           valveErrors.push({
@@ -749,7 +753,7 @@ export function verifyCtValveSolverInvariants(ctBody: string): ValveSolverInvari
           reason: 'Invalid actuation token AL_PE1_PE2 / AR_PE1_PE2 (must be AL_PE1/AR_PE1 + PILOT_L/R B T).',
         });
       }
-      const allowedFlipOffsets = new Set([0, 6144, -18432, -30720, -36864, -49152]);
+      const allowedFlipOffsets = new Set([0, 6144, -12288, -18432, -24576, -30720, -36864, -49152, -55296]);
       if (!allowedFlipOffsets.has(obj.flip)) {
         valveErrors.push({
           cls: obj.cls,

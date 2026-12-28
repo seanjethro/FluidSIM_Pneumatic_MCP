@@ -34,6 +34,9 @@ const PORT_CLASSES = new Set([
   'EConnection',
   'UEConnection',
   'UMConnection',
+  'UPEConnection',
+  'DConnection',
+  'GConnection',
   'text',
   'CAD_RECT',
   'R_SCHALT',
@@ -62,7 +65,7 @@ export function extractPrototypeFromCtBuffer(buf: Buffer, filePath: string): Ext
   let cur: ObjInfo | null = null;
 
   for (const ln of lines) {
-    const m = ln.match(/^([A-Za-z_][A-Za-z0-9_]*)\s+O(\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)/);
+    const m = ln.match(/^([A-Za-z0-9_+]+)\s+O(\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)/);
     if (m) {
       cur = {
         idx: objects.length,
@@ -106,7 +109,19 @@ export function extractPrototypeFromCtBuffer(buf: Buffer, filePath: string): Ext
       hasDxfPrimList2: obj.hasDxf2,
     };
   }
-  return null;
+  const fallback = objects[0];
+  if (!fallback) return null;
+  return {
+    file: filePath,
+    cls: fallback.cls,
+    widthMm: Math.round(((fallback.x2 - fallback.x1) / FS_UNIT_PER_MM) * 100) / 100,
+    heightMm: Math.round(((fallback.y2 - fallback.y1) / FS_UNIT_PER_MM) * 100) / 100,
+    rot: fallback.rot,
+    flip: fallback.flip,
+    gateCount: gatesByParentIdx.get(fallback.idx) ?? 0,
+    hasDxfPrimList: fallback.hasDxf1,
+    hasDxfPrimList2: fallback.hasDxf2,
+  };
 }
 
 function walkCtFiles(dir: string): string[] {
@@ -145,8 +160,26 @@ function main(): void {
     if (!fs.existsSync(symDir)) {
       issues.push(`sym-dir does not exist: ${symDir}`);
     } else {
+      const registeredSymSources = new Set(
+        entries
+          .filter((e) => e.symSource.startsWith('sym/'))
+          .map((e) => e.symSource.slice(4).toLowerCase()),
+      );
+      for (const fullFile of walkCtFiles(symDir)) {
+        const relFile = path.relative(symDir, fullFile).replace(/\\/g, '/').toLowerCase();
+        if (!registeredSymSources.has(relFile)) {
+          issues.push(`Uncovered official FluidSIM 4.5 sym file: "${relFile}"`);
+        }
+      }
       for (const e of entries) {
         if (e.symSource.startsWith('builtin:') || e.symSource.startsWith('inline:')) continue;
+        if (e.isMacro) {
+          const relUnderSym = e.symSource.startsWith('sym/') ? e.symSource.slice(4) : e.symSource;
+          if (!fs.existsSync(path.join(symDir, relUnderSym))) {
+            issues.push(`${e.catalogType}: missing macro symSource file "${e.symSource}"`);
+          }
+          continue;
+        }
         const relUnderSym = e.symSource.startsWith('sym/') ? e.symSource.slice(4) : e.symSource;
         const fullSymPath = path.join(symDir, relUnderSym);
         if (!fs.existsSync(fullSymPath)) {
@@ -184,7 +217,7 @@ function main(): void {
         const gateLinks: Array<{ gn: number; pid: number; cid: number }> = [];
         let curObj: (typeof objs)[number] | null = null;
         for (const ln of lines) {
-          const om = ln.match(/^([A-Za-z_][A-Za-z0-9_]*)\s+O(\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)/);
+          const om = ln.match(/^([A-Za-z0-9_+]+)\s+O(\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)/);
           if (om) {
             curObj = { idx: objs.length, cls: om[1], x1: Number(om[3]), y1: Number(om[4]), x2: Number(om[5]), y2: Number(om[6]), props: [] };
             objs.push(curObj);
@@ -199,7 +232,7 @@ function main(): void {
           if (curObj && ln.startsWith(' ')) curObj.props.push(ln);
         }
         const hostObj = objs.find((o) => o.cls === e.fluidsimClass);
-        const isValveCls = ['WV_2', 'WV_3', 'WV_4', 'WV_5'].includes(e.fluidsimClass);
+        const isValveCls = !e.nativeVerbatim && ['WV_2', 'WV_3', 'WV_4', 'WV_5'].includes(e.fluidsimClass);
         if (hostObj) {
           const hostGates = gateLinks.filter((g) => g.pid === hostObj.idx);
           for (const rg of e.gates) {
@@ -242,14 +275,16 @@ function main(): void {
             const m2 = joined.match(/S dxf_prim_list2 V (\d+)/);
             const off1 = m1 ? (symMap.get(Number(m1[1])) ?? []) : [];
             const off2 = m2 ? (symMap.get(Number(m2[1])) ?? []) : [];
-            if (!e.nativeSymLines1 || e.nativeSymLines1.length !== off1.length) {
+            const sym1Lines = e.nativeSymLists?.[0] ?? e.nativeSymLines1;
+            const sym2Lines = e.nativeSymLists?.[1] ?? e.nativeSymLines2;
+            if (!sym1Lines || sym1Lines.length !== off1.length) {
               issues.push(
-                `${e.catalogType}: nativeSymLines1 count ${e.nativeSymLines1?.length ?? 0} !== ${off1.length} in ${e.symSource}`,
+                `${e.catalogType}: nativeSymLines1 count ${sym1Lines?.length ?? 0} !== ${off1.length} in ${e.symSource}`,
               );
             }
-            if (e.usesDxfSym2 && (!e.nativeSymLines2 || e.nativeSymLines2.length !== off2.length)) {
+            if (e.usesDxfSym2 && (!sym2Lines || sym2Lines.length !== off2.length)) {
               issues.push(
-                `${e.catalogType}: nativeSymLines2 count ${e.nativeSymLines2?.length ?? 0} !== ${off2.length} in ${e.symSource}`,
+                `${e.catalogType}: nativeSymLines2 count ${sym2Lines?.length ?? 0} !== ${off2.length} in ${e.symSource}`,
               );
             }
           }

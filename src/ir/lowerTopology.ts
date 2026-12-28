@@ -217,7 +217,14 @@ export function normalizeCircuitTopology(
         continue;
       }
 
-      const junctionType = net.domain === 'pneumatic' ? 'pneumatic_junction' : 'electrical_junction';
+      const junctionType =
+        net.domain === 'pneumatic'
+          ? 'pneumatic_junction'
+          : net.domain === 'digital'
+            ? 'digital_junction'
+            : net.domain === 'grafcet'
+              ? 'grafcet_junction'
+              : 'electrical_junction';
       const numJ = allEndpoints.length - 2;
       const jIds: string[] = [];
       for (let i = 0; i < numJ; i++) {
@@ -369,7 +376,14 @@ export function lowerPortFanoutToJunctions(doc: CircuitDocument): {
     const portName = pk.slice(colon + 1);
     const host = compById.get(compId);
     const domain = connections[refs[0].idx].domain;
-    const jType = domain === 'electrical' ? 'electrical_junction' : 'pneumatic_junction';
+    const jType =
+      domain === 'electrical'
+        ? 'electrical_junction'
+        : domain === 'digital'
+          ? 'digital_junction'
+          : domain === 'grafcet'
+            ? 'grafcet_junction'
+            : 'pneumatic_junction';
 
     let upstream: PortRef = { componentId: compId, port: portName };
     for (let k = 0; k < refs.length - 1; k++) {

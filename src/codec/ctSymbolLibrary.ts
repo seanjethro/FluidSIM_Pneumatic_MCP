@@ -85,7 +85,7 @@ export class CtSymbolAllocator {
   allocateForComponent(
     comp: ComponentNode,
     unitPerMm: number = FS_UNIT_PER_MM,
-  ): { dxf1?: number; dxf2?: number } {
+  ): { dxf1?: number; dxf2?: number; dxfIndices?: number[] } {
     const proto = getFluidSim45Prototype(comp.type);
     if (!proto) return {};
     if (!proto.usesDxfSym && !isDirectionalValveType(comp.type)) {
@@ -93,13 +93,28 @@ export class CtSymbolAllocator {
     }
 
     const isValve = isDirectionalValveType(comp.type);
+    if (!isValve && proto.nativeSymLists && proto.nativeSymLists.length > 0) {
+      const dxfIndices = proto.nativeSymLists.map((list) =>
+        this.registerLines(scaleFluidSimSymLines(list, unitPerMm)),
+      );
+      return {
+        dxf1: dxfIndices[0],
+        ...(dxfIndices[1] !== undefined ? { dxf2: dxfIndices[1] } : {}),
+        dxfIndices,
+      };
+    }
+
     if (!isValve && proto.nativeSymLines1 && proto.nativeSymLines1.length > 0) {
       const dxf1 = this.registerLines(scaleFluidSimSymLines(proto.nativeSymLines1, unitPerMm));
       let dxf2: number | undefined;
       if (proto.usesDxfSym2 && Array.isArray(proto.nativeSymLines2)) {
         dxf2 = this.registerLines(scaleFluidSimSymLines(proto.nativeSymLines2, unitPerMm));
       }
-      return { dxf1, dxf2 };
+      return {
+        dxf1,
+        dxf2,
+        dxfIndices: dxf2 !== undefined ? [dxf1, dxf2] : [dxf1],
+      };
     }
 
     const prims1 = isValve
@@ -113,7 +128,11 @@ export class CtSymbolAllocator {
       dxf2 = this.registerPrimitives(proto.symPrimitives2, { unitPerMm });
     }
 
-    return { dxf1, dxf2 };
+    return {
+      dxf1,
+      dxf2,
+      dxfIndices: dxf2 !== undefined ? [dxf1, dxf2] : [dxf1],
+    };
   }
 
   get count(): number {

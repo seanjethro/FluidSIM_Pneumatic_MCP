@@ -2,9 +2,9 @@
  * Verified ISO 1219 & FluidSIM Pneumatics 4.5 component catalog contracts (Level 0).
  */
 
-export type Domain = 'pneumatic' | 'electrical' | 'hybrid';
+export type Domain = 'pneumatic' | 'electrical' | 'hybrid' | 'digital' | 'grafcet' | 'misc';
 
-export type PortDomain = 'pneumatic' | 'electrical';
+export type PortDomain = 'pneumatic' | 'electrical' | 'digital' | 'grafcet';
 
 export type PortNormal = 'N' | 'S' | 'E' | 'W';
 
@@ -32,10 +32,16 @@ export type ComponentCategory =
   | 'flow_pressure_logic'
   | 'vacuum'
   | 'measuring'
+  | 'pneumatic_valve_group'
   | 'electrical_power'
   | 'electrical_switch'
   | 'electrical_relay'
-  | 'electrical_actuator';
+  | 'electrical_actuator'
+  | 'electrical_control'
+  | 'digital_logic'
+  | 'easyport_dde'
+  | 'grafcet'
+  | 'misc_annotation';
 
 export type ValveActuationType =
   | 'none'

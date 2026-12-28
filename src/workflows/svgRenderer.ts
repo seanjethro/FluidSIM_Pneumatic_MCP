@@ -512,8 +512,13 @@ export function renderCircuitToSvg(
       comp.type === 'swivel_drive' ||
       comp.type === 'air_motor';
     const isValve = isDirectionalValveType(comp.type);
-    const isJunction = comp.type === 'pneumatic_junction' || comp.type === 'electrical_junction' ||
-      !!comp.layout?.tapOffsetsMm || (comp.type === 'pneumatic_manifold' && !!native?.taps.has(comp.id));
+    const isJunction =
+      comp.type === 'pneumatic_junction' ||
+      comp.type === 'electrical_junction' ||
+      comp.type === 'digital_junction' ||
+      comp.type === 'grafcet_junction' ||
+      !!comp.layout?.tapOffsetsMm ||
+      (comp.type === 'pneumatic_manifold' && !!native?.taps.has(comp.id));
     if (comp.layout?.tapOffsetsMm) {
       const taps = Object.values(comp.layout.tapOffsetsMm);
       boxMm.x = originX + Math.min(...taps) - 2;
@@ -561,7 +566,7 @@ export function renderCircuitToSvg(
       })
     : new Map<string, Array<{ x: number; y: number }>>();
 
-  const wireSegments: Array<WireSegmentMm & { edge: ConnectionEdge; domain: 'pneumatic' | 'electrical' }> = [];
+  const wireSegments: Array<WireSegmentMm & { edge: ConnectionEdge; domain: 'pneumatic' | 'electrical' | 'digital' | 'grafcet' }> = [];
   let totalWireLengthMm = 0;
   let bendCount = 0;
   let diagonalSegments = 0;
@@ -790,7 +795,14 @@ export function renderCircuitToSvg(
 
   parts.push('<g id="wires">');
   for (const seg of wireSegments) {
-    const color = seg.domain === 'electrical' ? '#b91c1c' : '#0f4c81';
+    const color =
+      seg.domain === 'electrical'
+        ? '#b91c1c'
+        : seg.domain === 'digital'
+          ? '#0f766e'
+          : seg.domain === 'grafcet'
+            ? '#6d28d9'
+            : '#0f4c81';
     parts.push(
       `<line x1="${seg.x1.toFixed(2)}" y1="${seg.y1.toFixed(2)}" x2="${seg.x2.toFixed(2)}" y2="${seg.y2.toFixed(2)}" stroke="${color}" stroke-width="0.42" stroke-linecap="round"/>`,
     );

@@ -18,6 +18,7 @@ import {
   createInitialElectricalState,
   stepElectricalSolver,
 } from './electricalSolver';
+import { collectNativePartialDiagnostics, evaluateDigitalLogic } from './digitalSolver';
 import {
   buildPneumaticStaticTopology,
   createInitialPneumaticState,
@@ -691,7 +692,8 @@ export function simulateCircuit(rawDoc: CircuitDocument, options: SimOptions = {
   const endTick = startTick + ticksToRun;
   const inputEvents = options.inputs ?? [];
   const allEvents: SimEventRecord[] = [];
-  const allDiagnostics: SimDiagnostic[] = [];
+  const allDiagnostics: SimDiagnostic[] = [...collectNativePartialDiagnostics(doc)];
+  evaluateDigitalLogic(doc, heldInputs);
   const samples: SimSample[] = [];
   const sampleStride = Math.max(1, Math.round(sampleIntervalMs / stepMs));
 
