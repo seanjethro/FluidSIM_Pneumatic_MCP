@@ -1,0 +1,229 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1120" height="366" viewBox="0 0 1120 366" role="img" aria-labelledby="title desc">
+  <title id="title">Clamp and press — simulated cylinder travel</title>
+  <desc id="desc">Cylinder A extends 100 mm and B extends 80 mm. After a 500 ms timer B retracts, then A. The graph covers four simulated seconds.</desc>
+  <!-- Position samples from examples/clamp-press.mjs, simplified between changes in slope.
+       Chart x = 590 + 0.12 * time_ms. Rod travel = 1.46 px/mm. Playback at half speed. -->
+  <defs>
+    <linearGradient id="back" x2=".85" y2="1">
+      <stop stop-color="#11273a"/><stop offset="1" stop-color="#091421"/>
+    </linearGradient>
+    <linearGradient id="steel" x2="0" y2="1">
+      <stop stop-color="#839bb0"/><stop offset=".2" stop-color="#f0f7ff"/>
+      <stop offset=".45" stop-color="#acbfd0"/><stop offset=".73" stop-color="#536a82"/>
+      <stop offset="1" stop-color="#96abc0"/>
+    </linearGradient>
+    <linearGradient id="bore" x2="0" y2="1">
+      <stop stop-color="#07121f"/><stop offset=".5" stop-color="#223a4e"/><stop offset="1" stop-color="#081522"/>
+    </linearGradient>
+    <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="8" cy="8" r="1" fill="#92bde7" opacity=".14"/>
+    </pattern>
+    <g id="cap">
+      <rect x="-10" y="-34" width="20" height="68" rx="3" fill="url(#steel)" stroke="#051322" stroke-width="2"/>
+      <path d="M-6 -31V31M6 -31V31" stroke="#eff7ff" stroke-opacity=".5"/>
+      <g fill="#243e52" stroke="#778fa5"><circle cy="-25" r="3"/><circle cy="25" r="3"/></g>
+    </g>
+    <g id="piston">
+      <rect x="-11" y="-21" width="22" height="42" rx="2" fill="currentColor" stroke="#0a1724" stroke-width="2"/>
+      <path d="M-6 -20V20M6 -20V20" stroke="#091827" stroke-width="3"/>
+      <path d="M-2 -19H2V18H-2Z" fill="white" opacity=".5"/>
+    </g>
+    <g id="end">
+      <rect x="-9" y="-11" width="16" height="22" rx="2" fill="url(#steel)" stroke="#051322" stroke-width="2"/>
+      <path d="M-5 -8H3M-5 8H3" stroke="#1c3243" stroke-width="2"/>
+    </g>
+    <g id="port">
+      <path d="M-6 27v12h12V27" fill="url(#steel)" stroke="#061421" stroke-width="2"/>
+      <path d="M-8 38H8" stroke="#d1e7fc" stroke-width="3"/>
+    </g>
+    <g id="grid" stroke="#55758f" stroke-opacity=".48">
+      <path d="M590 -37H1070M590 37H1070M590 -37V37M710 -37V37M830 -37V37M950 -37V37M1070 -37V37"/>
+      <path d="M590 0H1070" stroke-dasharray="3 6"/>
+    </g>
+    <path id="travel-a" d="M590 192L600.8 192L602 190.97L674 129.11L680 123.99L686 120.22L692 118L897.2 118L902 121.46L986 182.08L992 186.34L998 189.49L1004 191.61L1010 192L1070 192"/>
+    <path id="travel-b" d="M590 309L687.2 309L692 303.85L746 245.85L752 239.64L758 235.75L764 235L815.6 235L818 237.16L890 302.12L896 306.39L902 308.98L908 309L1070 309"/>
+    <clipPath id="insideA"><rect x="0" y="-21" width="200" height="42"/></clipPath>
+    <clipPath id="insideB"><rect x="0" y="-21" width="170.8" height="42"/></clipPath>
+  </defs>
+  <style>
+    text{font-family:Arial,Helvetica,sans-serif;fill:#eef6ff}
+    .mono{font-family:'SFMono-Regular',Consolas,'Liberation Mono',monospace}
+    .scale text{fill:#adbed1;font-size:18px}
+    .a{color:#4fe5d9} .b{color:#ffb86b}
+    .a text,.b text{fill:currentColor}
+    .curve{fill:none;stroke:currentColor;stroke-width:4;stroke-linejoin:round;stroke-linecap:round}
+    .rodA{transform:translateX(146px)} .rodB{transform:translateX(116.8px)}
+    .scan{transform:translateX(192px)}
+    .pointA{transform:translateY(-74px)} .pointB{transform:translateY(-74px)}
+    .phase{opacity:0}
+    @media (prefers-reduced-motion:no-preference){
+      .moving{animation-duration:8s;animation-iteration-count:infinite;animation-timing-function:linear}
+      .rodA{animation-name:rodA} .rodB{animation-name:rodB}
+      .pointA{animation-name:pointA} .pointB{animation-name:pointB}
+      .scan{animation-name:scan}
+      .phase{animation-timing-function:step-end}
+      .extendA{animation-name:extendA} .extendB{animation-name:extendB}
+      .hold{animation-name:hold} .retractB{animation-name:retractB} .retractA{animation-name:retractA}
+    }
+    @keyframes scan{0%{transform:translateX(0)}100%{transform:translateX(480px)}}
+    @keyframes extendA{0%,21.25%{opacity:0}2.5%{opacity:1}}
+    @keyframes extendB{0%,34.5%{opacity:0}20.5%{opacity:1}}
+    @keyframes hold{0%,47.25%{opacity:0}34.5%{opacity:1}}
+    @keyframes retractB{0%,65%{opacity:0}47.25%{opacity:1}}
+    @keyframes retractA{0%,86.5%{opacity:0}64.25%{opacity:1}}
+    @keyframes rodA{
+      0%{transform:translateX(0px)}
+      2.25%{transform:translateX(0px)}
+      2.5%{transform:translateX(2.03px)}
+      17.5%{transform:translateX(124.07px)}
+      18.75%{transform:translateX(134.17px)}
+      20%{transform:translateX(141.62px)}
+      21.25%{transform:translateX(146px)}
+      64%{transform:translateX(146px)}
+      65%{transform:translateX(139.17px)}
+      82.5%{transform:translateX(19.56px)}
+      83.75%{transform:translateX(11.17px)}
+      85%{transform:translateX(4.95px)}
+      86.25%{transform:translateX(0.77px)}
+      87.5%{transform:translateX(0px)}
+      100%{transform:translateX(0px)}
+    }
+    @keyframes pointA{
+      0%{transform:translateY(0px)}
+      2.25%{transform:translateY(0px)}
+      2.5%{transform:translateY(-1.03px)}
+      17.5%{transform:translateY(-62.89px)}
+      18.75%{transform:translateY(-68.01px)}
+      20%{transform:translateY(-71.78px)}
+      21.25%{transform:translateY(-74px)}
+      64%{transform:translateY(-74px)}
+      65%{transform:translateY(-70.54px)}
+      82.5%{transform:translateY(-9.92px)}
+      83.75%{transform:translateY(-5.66px)}
+      85%{transform:translateY(-2.51px)}
+      86.25%{transform:translateY(-0.39px)}
+      87.5%{transform:translateY(0px)}
+      100%{transform:translateY(0px)}
+    }
+    @keyframes rodB{
+      0%{transform:translateX(0px)}
+      20.25%{transform:translateX(0px)}
+      21.25%{transform:translateX(8.13px)}
+      32.5%{transform:translateX(99.67px)}
+      33.75%{transform:translateX(109.47px)}
+      35%{transform:translateX(115.62px)}
+      36.25%{transform:translateX(116.8px)}
+      47%{transform:translateX(116.8px)}
+      47.5%{transform:translateX(113.38px)}
+      62.5%{transform:translateX(10.86px)}
+      63.75%{transform:translateX(4.12px)}
+      65%{transform:translateX(0.03px)}
+      66.25%{transform:translateX(0px)}
+      100%{transform:translateX(0px)}
+    }
+    @keyframes pointB{
+      0%{transform:translateY(0px)}
+      20.25%{transform:translateY(0px)}
+      21.25%{transform:translateY(-5.15px)}
+      32.5%{transform:translateY(-63.15px)}
+      33.75%{transform:translateY(-69.36px)}
+      35%{transform:translateY(-73.25px)}
+      36.25%{transform:translateY(-74px)}
+      47%{transform:translateY(-74px)}
+      47.5%{transform:translateY(-71.84px)}
+      62.5%{transform:translateY(-6.88px)}
+      63.75%{transform:translateY(-2.61px)}
+      65%{transform:translateY(-0.02px)}
+      66.25%{transform:translateY(0px)}
+      100%{transform:translateY(0px)}
+    }
+  </style>
+  <rect width="1120" height="366" rx="16" fill="url(#back)"/>
+  <rect y="78" width="1120" height="276" fill="url(#dots)"/>
+  <path d="M0 78H1120M556 103V324" stroke="#375168"/>
+  <g transform="translate(36 24)" fill="none" stroke="#8eabc6" stroke-width="2.5" stroke-linejoin="round">
+    <path d="M1 0H18L27 9V31H1ZM17 0V10H27M7 17H21M7 23H16"/>
+  </g>
+  <text x="81" y="49" font-size="28" class="mono" font-weight="bold">clamp-press.ct</text>
+  <g text-anchor="middle" font-weight="bold" font-size="27">
+    <g fill="none" stroke="#7992ac" stroke-width="2.5">
+      <path d="M600 39h21m-7 -7 7 7-7 7M715 39h21m-7 -7 7 7-7 7M880 39h21m-7 -7 7 7-7 7M995 39h21m-7 -7 7 7-7 7"/>
+    </g>
+    <g class="a">
+      <text x="553" y="49">A+</text><text x="1053" y="49">A−</text>
+      <path class="phase moving extendA" d="M524 64H582" stroke="currentColor" stroke-width="4"/>
+      <path class="phase moving retractA" d="M1024 64H1082" stroke="currentColor" stroke-width="4"/>
+    </g>
+    <g class="b">
+      <text x="668" y="49">B+</text><text x="948" y="49">B−</text>
+      <path class="phase moving extendB" d="M639 64H697" stroke="currentColor" stroke-width="4"/>
+      <path class="phase moving retractB" d="M919 64H977" stroke="currentColor" stroke-width="4"/>
+    </g>
+    <text x="808" y="49">500 ms</text>
+    <path class="phase moving hold" d="M751 64H865" stroke="#eef6ff" stroke-width="4"/>
+  </g>
+  <g class="a">
+    <g transform="translate(0 155)">
+      <text x="36" y="-6" font-size="25" font-weight="bold">A</text>
+      <text x="64" y="-6" font-size="23" font-weight="bold">Clamp</text>
+      <text class="mono" x="36" y="22" font-size="19" opacity=".85">100 mm</text>
+      <g transform="translate(160 0)">
+        <path d="M-18 0H365" stroke="#7194af" stroke-opacity=".45" stroke-dasharray="10 6 2 6"/>
+        <use xlink:href="#port" x="18"/><use xlink:href="#port" x="182"/>
+        <rect y="-27" width="200" height="54" fill="url(#steel)" stroke="#0c1729" stroke-width="2"/>
+        <rect y="-21" width="200" height="42" fill="url(#bore)"/>
+        <g clip-path="url(#insideA)">
+          <rect class="moving rodA" x="-180" y="-21" width="207" height="42" fill="currentColor" opacity=".3"/>
+        </g>
+        <g class="moving rodA">
+          <rect x="27" y="-8" width="200" height="16" fill="url(#steel)" stroke="#061624" stroke-width="1.5"/>
+          <use xlink:href="#piston" x="27"/>
+          <use xlink:href="#end" x="227"/>
+        </g>
+        <use xlink:href="#cap"/><use xlink:href="#cap" x="200"/>
+        <rect x="196" y="-12" width="14" height="24" rx="2" fill="url(#steel)" stroke="#314d61" stroke-width="2"/>
+      </g>
+      <use xlink:href="#grid"/>
+    </g>
+    <path d="M590 192L600.8 192L602 190.97L674 129.11L680 123.99L686 120.22L692 118L897.2 118L902 121.46L986 182.08L992 186.34L998 189.49L1004 191.61L1010 192L1070 192Z" opacity=".12" fill="currentColor"/>
+    <use class="curve" xlink:href="#travel-a"/>
+  </g>
+  <g class="b">
+    <g transform="translate(0 272)">
+      <text x="36" y="-6" font-size="25" font-weight="bold">B</text>
+      <text x="64" y="-6" font-size="23" font-weight="bold">Press</text>
+      <text class="mono" x="36" y="22" font-size="19" opacity=".85">80 mm</text>
+      <g transform="translate(160 0)">
+        <path d="M-18 0H365" stroke="#7194af" stroke-opacity=".45" stroke-dasharray="10 6 2 6"/>
+        <use xlink:href="#port" x="18"/><use xlink:href="#port" x="152.8"/>
+        <rect y="-27" width="170.8" height="54" fill="url(#steel)" stroke="#0c1729" stroke-width="2"/>
+        <rect y="-21" width="170.8" height="42" fill="url(#bore)"/>
+        <g clip-path="url(#insideB)">
+          <rect class="moving rodB" x="-180" y="-21" width="207" height="42" fill="currentColor" opacity=".3"/>
+        </g>
+        <g class="moving rodB">
+          <rect x="27" y="-8" width="170.8" height="16" fill="url(#steel)" stroke="#061624" stroke-width="1.5"/>
+          <use xlink:href="#piston" x="27"/>
+          <use xlink:href="#end" x="197.8"/>
+        </g>
+        <use xlink:href="#cap"/><use xlink:href="#cap" x="170.8"/>
+        <rect x="166.8" y="-12" width="14" height="24" rx="2" fill="url(#steel)" stroke="#314d61" stroke-width="2"/>
+      </g>
+      <use xlink:href="#grid"/>
+    </g>
+    <path d="M590 309L687.2 309L692 303.85L746 245.85L752 239.64L758 235.75L764 235L815.6 235L818 237.16L890 302.12L896 306.39L902 308.98L908 309L1070 309Z" opacity=".12" fill="currentColor"/>
+    <use class="curve" xlink:href="#travel-b"/>
+  </g>
+  <g class="scale" text-anchor="middle">
+    <text x="590" y="342">0</text><text x="710" y="342">1 s</text><text x="830" y="342">2 s</text>
+    <text x="950" y="342">3 s</text><text x="1070" y="342">4 s</text>
+  </g>
+  <rect x="755.6" y="105" width="61.2" height="211" fill="#dcefff" opacity=".055"/>
+  <g class="moving scan">
+    <path d="M590 101V316" stroke="#f0f8ff" stroke-opacity=".8" stroke-width="2"/>
+    <g stroke="#0b1a28" stroke-width="3">
+      <circle cx="590" cy="192" r="7" class="moving pointA" fill="#4fe5d9"/>
+      <circle cx="590" cy="309" r="7" class="moving pointB" fill="#ffb86b"/>
+    </g>
+  </g>
+</svg>

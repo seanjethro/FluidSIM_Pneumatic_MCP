@@ -10,8 +10,8 @@ Requirements:
 - Optional (for native parity/visual checks): licensed Festo FluidSIM Pneumatics 4.5 (`fl_sim_p.exe`) on Windows
 
 ```bash
-git clone https://github.com/seanjethro/fluidsim-pneumatic-mcp.git
-cd fluidsim-pneumatic-mcp
+git clone https://github.com/seanjethro/FluidSIM_Pneumatic_MCP.git
+cd FluidSIM_Pneumatic_MCP
 npm ci
 npm run verify
 ```

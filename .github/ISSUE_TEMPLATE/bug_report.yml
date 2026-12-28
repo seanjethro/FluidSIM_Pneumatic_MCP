@@ -1,12 +1,12 @@
 name: Bug Report
-description: Report a bug in .ct encoding/decoding, layout/routing, simulation, MCP tools, or security.
+description: Report a bug in .ct files, layout, simulation or MCP tools. Report security issues privately.
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting a bug! For security vulnerabilities, please follow [SECURITY.md](https://github.com/seanjethro/fluidsim-pneumatic-mcp/blob/main/SECURITY.md) instead of opening a public issue.
+        Thanks for reporting a bug! For security vulnerabilities, please follow [SECURITY.md](https://github.com/seanjethro/FluidSIM_Pneumatic_MCP/blob/main/SECURITY.md) instead of opening a public issue.
   - type: textarea
     id: summary
     attributes:

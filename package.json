@@ -5,13 +5,13 @@
   "description": "Headless, cross-platform Model Context Protocol (MCP) server for Festo FluidSIM Pneumatics 4.5 (.ct and .fsim.json) with full 210-file sym/*.ct library coverage, ISO 1219 layout/routing, static validation, and coupled simulation.",
   "license": "MIT",
   "author": "seniorhwan",
-  "homepage": "https://github.com/seanjethro/fluidsim-pneumatic-mcp#readme",
+  "homepage": "https://github.com/seanjethro/FluidSIM_Pneumatic_MCP#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/seanjethro/fluidsim-pneumatic-mcp.git"
+    "url": "git+https://github.com/seanjethro/FluidSIM_Pneumatic_MCP.git"
   },
   "bugs": {
-    "url": "https://github.com/seanjethro/fluidsim-pneumatic-mcp/issues"
+    "url": "https://github.com/seanjethro/FluidSIM_Pneumatic_MCP/issues"
   },
   "keywords": [
     "mcp",
@@ -37,7 +37,8 @@
   "scripts": {
     "dev": "tsx bin/fluidsim-mcp.ts serve --transport http --port 3000 --host 127.0.0.1 --mode read-only",
     "start": "node dist/bin/fluidsim-mcp.js serve --transport http --port 3000 --host 127.0.0.1 --mode read-only",
-    "build": "esbuild bin/fluidsim-mcp.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/bin/fluidsim-mcp.js",
+    "demo": "npm run build && node examples/clamp-press.mjs",
+    "build": "node scripts/build.mjs",
     "clean": "node -e \"const fs=require('node:fs');for(const p of['dist','server.js'])fs.rmSync(p,{recursive:true,force:true});\"",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",

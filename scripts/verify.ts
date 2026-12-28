@@ -16,7 +16,6 @@ interface GateStep {
 
 const ROOT = process.cwd();
 const TSC_CLI = path.join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
-const ESBUILD_CLI = path.join(ROOT, 'node_modules', 'esbuild', 'bin', 'esbuild');
 const TSX_CLI = path.join(ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
 
 const testFiles = fs
@@ -32,15 +31,7 @@ const GATES: readonly GateStep[] = [
   },
   {
     name: 'Bundle Build (esbuild)',
-    args: [
-      ESBUILD_CLI,
-      'bin/fluidsim-mcp.ts',
-      '--bundle',
-      '--platform=node',
-      '--format=esm',
-      '--packages=external',
-      '--outfile=dist/bin/fluidsim-mcp.js',
-    ],
+    args: ['scripts/build.mjs'],
   },
   {
     name: 'Gate 1: Architecture, Tarjan SCC & Stdio Purity',

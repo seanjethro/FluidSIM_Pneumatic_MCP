@@ -7,10 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
-- Production-grade GitHub presentation: real `fl_sim_p.exe` visual showcase assets in `docs/assets/` (`hero-banner.png`, `social-preview.png`, `showcase-library-collage.png`, `showcase-distributing-play.png`, `showcase-testing-play.png`), rewritten `README.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, structured issue templates, and pull request template.
+- [Clamp-and-press demo](examples/clamp-press.mjs) with native circuit, SVG preview and CSV motion trace. Run it with `npm run demo`.
+- Animated sequence in the README, [tool reference](docs/TOOLS.md), native FluidSIM screenshots and GitHub contribution templates.
 - Package metadata in `package.json` (`description`, `keywords`, `license`, `engines`, `repository`, `homepage`, `bugs`).
 
 ### Changed
+- Updated links to use the current GitHub repository name.
+- Committed the npm lockfile for clean installs and switched the verification build to the esbuild Node API so it also runs on Linux.
 - Synced stale `54/54` component registry counts in `README.md`, `AGENTS.md`, `SKILL.md`, and empirical file counts in `docs/CT_FORMAT_4_5.md` to reflect the verified `220`-entry / `210` `sym/*.ct` library.
 
 ## [3.0.0] — Full FluidSIM-P 4.5 Library & Clean-Slate Architecture
