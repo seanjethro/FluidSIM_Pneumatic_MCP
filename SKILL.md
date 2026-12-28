@@ -21,7 +21,7 @@ Use this server to design, inspect, validate, simulate, render SVG previews of, 
 
 1. **Discover exact schemas first (never guess component types or port numbers):**
    - Call `catalog_search` with a keyword (e.g. `"5/2"`, `"cylinder"`, `"relay"`, `"throttle"`).
-   - Read exact `componentType`, ISO 1219 port names (`1`, `2`, `3`, `4`, `5`, `12`, `14`, `A`, `B`, `A1`, `A2`, `13`, `14`, `11`, `12`), and valid parameter ranges from the 54/54 verified FluidSIM 4.5 registry.
+   - Read exact `componentType`, ISO 1219 port names (`1`, `2`, `3`, `4`, `5`, `12`, `14`, `A`, `B`, `A1`, `A2`, `13`, `14`, `11`, `12`), and valid parameter ranges from the 220-entry / 210 `sym/*.ct` verified FluidSIM 4.5 registry.
 
 2. **Prefer declarative one-shot generation for standard actuator sequences:**
    - Call `circuit_generate_from_spec` targeting either `.ct` (native FluidSIM 4.5) or `.fsim.json` (pass `overwrite: true` explicitly when replacing an existing file; `overwrite` defaults to `false` on both `circuit_build` and `circuit_generate_from_spec`) with:

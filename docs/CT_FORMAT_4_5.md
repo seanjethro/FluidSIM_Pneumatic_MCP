@@ -1,6 +1,6 @@
 # Festo FluidSIM Pneumatics 4.5 (`.ct`) Binary & Text Grammar Specification
 
-> Empirically reverse-engineered and verified against 10 real Festo FluidSIM `.ct` circuit files (including the 6 golden fixtures in `fixtures/golden/`). Zero fields in this specification were guessed.
+> Empirically reverse-engineered and tested against 473 official Festo FluidSIM 4.5 `.ct` and `sym/*.ct` files (including the 6 golden fixtures in `fixtures/golden/`). Zero fields in this specification were guessed.
 
 ---
 

@@ -1,0 +1,52 @@
+name: Bug Report
+description: Report a bug in .ct encoding/decoding, layout/routing, simulation, MCP tools, or security.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! For security vulnerabilities, please follow [SECURITY.md](https://github.com/seanjethro/fluidsim-pneumatic-mcp/blob/main/SECURITY.md) instead of opening a public issue.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Concise description of the bug and the expected behavior.
+      placeholder: e.g., Opening generated circuit.ct in FluidSIM-P 4.5 shows Error Code 672 on component -1V1...
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - .ct binary/text codec
+        - Component registry / symbol parity
+        - Layout & orthogonal wire routing
+        - Static validator / coupled simulator
+        - MCP server / CLI / transport
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS, Node.js version, MCP client, and FluidSIM-P version (if opened in real FluidSIM).
+      placeholder: Windows 11, Node 22.14, Claude Desktop, FluidSIM-P 4.5
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      description: Commands, MCP tool call payload, or minimal `.fsim.json` / `.ct` steps to reproduce.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Error output / screenshots
+      description: Paste relevant JSON error envelopes, `npm run mcp -- doctor --json` output, or real FluidSIM-P screenshots.
+      render: text

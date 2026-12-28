@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Report)
+    url: https://github.com/seanjethro/fluidsim-pneumatic-mcp/security/policy
+    about: Please read SECURITY.md before disclosing security issues.
+  - name: Documentation & Verification Guide
+    url: https://github.com/seanjethro/fluidsim-pneumatic-mcp/blob/main/docs/VERIFICATION_AND_SIMULATION.md
+    about: Check the 8-gate Trust Pyramid and simulation scope before opening an issue.

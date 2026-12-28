@@ -1,48 +1,329 @@
-# `fluidsim-pneumatics-mcp` (`v3.0.0`)
+<p align="center">
+  <img src="docs/assets/hero-banner.png" alt="fluidsim-pneumatics-mcp — Headless Festo FluidSIM Pneumatics 4.5 MCP Server" width="100%" />
+</p>
 
-100% headless, cross-platform, agent-native **Model Context Protocol (MCP)** server for **Festo FluidSIM Pneumatics 4.5** (`.ct` and `.fsim.json` circuits).
+<p align="center">
+  <strong>100% headless, cross-platform Model Context Protocol (MCP) server for Festo FluidSIM Pneumatics 4.5.</strong><br/>
+  Let AI agents design, inspect, patch, auto-layout, validate, simulate, and export native <code>.ct</code> &amp; <code>.fsim.json</code> circuits — with zero GUI automation and zero OS dependencies.
+</p>
 
-## Key Capabilities (`v3.0.0`)
-- **Zero GUI / Zero OS Dependencies:** Pure Node.js 20+ / TypeScript over `stdio` or hardened Streamable HTTP. Runs identically on Linux, WSL, macOS, and Windows.
-- **Strictly Acyclic 9-Level Architecture:** Clean modular separation across `core -> registry -> ir -> routing -> layout -> (safety | codec | simulator) -> workflows -> mcp -> bin`, mechanically verified with zero exemptions and Tarjan SCC cycle detection (`npm run check-arch`).
-- **Native FluidSIM 4.5 `.ct` Codec (Empirically Verified):** Full binary container codec (`XOR 0x9A` + LZ/RLE profiles `W=2048` & `W=512`, all 4 official magic prefixes, RLE ring wrap, `COPREVIEW` & `BEGIN_FSPREVIEW` preservation, anti-bomb decompression bounds), decomposed AST import/emit, **54/54** empirically verified component definitions in `src/registry/fluidsim45Registry.ts`, accurate inline port terminators (`EX3` silencer vs `EX1 + S closed B T` blind plug vs `EX4` open exhaust), and tested against **473** official FluidSIM 4.5 `.ct` and `sym/*.ct` files (`docs/CT_FORMAT_4_5.md`).
-- **High-Speed Layout, Bitmap A* Routing & Headless SVG Renderer:** Top-down hierarchical placement (`layoutRouter`), O(1) bitmap obstacle/port-halo A* orthogonal wire routing (`wireRouter`), collision-free label placement (`labelPlacer`), and built-in ISO 1219 SVG schematic preview (`workflows/svgRenderer`, 128 KB MCP payload budget).
-- **Closed-Loop Verification & Coupled Physics Simulator:** Static pneumatic/electrical validator (`validator.ts`) and decomposed coupled solver (`pneumatic/*`, `electricalSolver.ts`, `simulator.ts`, `sequenceVerifier.ts`) supporting `air_motor`, nodal throttle conductance, trapped check-valve pressures, `PEW` pressure switches, `5/3` exhaust centers, `WAIT:` dwell timing verification, simultaneous motion checks, IEC labels (`-1A1`, `CYL_A`), and strict E-stop safety verification.
-- **Hardened Boundaries & Transactional Safety:** `read-only` vs `authoring` access modes, `overwrite: false` defaults on mutating tools, multi-level ancestor realpath/symlink/ADS/reserved-name workspace jail, atomic writes with unconditional rollback on roundtrip/F6/F9 failures, safe HTTP defaults (`127.0.0.1` + `read-only`, mandatory `--auth-token` for non-loopback authoring, `Host`/`Origin` DNS-rebinding protection, path-redacted `/health`, rate limits), and `SECURITY.md`.
+<p align="center">
+  <a href="https://github.com/seanjethro/fluidsim-pneumatic-mcp/actions/workflows/ci.yml"><img src="https://github.com/seanjethro/fluidsim-pneumatic-mcp/actions/workflows/ci.yml/badge.svg" alt="CI Verification" /></a>
+  <img src="https://img.shields.io/badge/version-3.0.0-0066b3?style=flat-square" alt="Version 3.0.0" />
+  <img src="https://img.shields.io/badge/Node.js-%3E%3D20-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >=20" />
+  <img src="https://img.shields.io/badge/FluidSIM--P-4.5-0091DC?style=flat-square" alt="FluidSIM-P 4.5" />
+  <img src="https://img.shields.io/badge/sym%2F*.ct-210%2F210-1f883d?style=flat-square" alt="210/210 sym/*.ct" />
+  <img src="https://img.shields.io/badge/catalog-220%20entries-0969da?style=flat-square" alt="220 Catalog Entries" />
+  <img src="https://img.shields.io/badge/MCP%20tools-20-6f42c1?style=flat-square" alt="20 MCP Tools" />
+  <img src="https://img.shields.io/badge/Tarjan%20SCC-0%20cycles-1f883d?style=flat-square" alt="0 SCC Cycles" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT License" /></a>
+</p>
 
-## Drawing quality for AI agents
+<p align="center">
+  <a href="#visual-showcase">Showcase</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#example-prompts">Prompts</a> ·
+  <a href="#complete-fluidsim-p-45-library-coverage">Library</a> ·
+  <a href="#mcp-tools-reference-20-tools">Tools</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#simulation--honest-verification-scope">Verification</a> ·
+  <a href="#security-model">Security</a>
+</p>
 
-Use the [agent playbook](SKILL.md) when building or editing a circuit. The server sends the same workflow during MCP initialization. It compares layouts in memory, checks the serialized drawing in the requested format, and rejects hard collisions before saving generated files. Read `layoutReview` separately from simulation results. Use `circuit_auto_layout` with `dryRun: true` to compare an existing file with alternatives without modifying it.
+---
 
-## CLI Usage
+## Visual Showcase
+
+Every screenshot below is captured directly from **real `fl_sim_p.exe` (Festo FluidSIM Pneumatics 4.5)** opening and running `.ct` files generated by `fluidsim-pneumatics-mcp` — no mockups or AI-generated schematics.
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/showcase-distributing-play.png" alt="Festo MPS Distributing Station running live in FluidSIM-P 4.5 Play Mode" width="100%" />
+      <br/><sub><strong>Distributing Station (<code>-1A1</code> / <code>-2A1</code> / <code>-3A1</code>)</strong> — Live Play mode in <code>fl_sim_p.exe</code></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/showcase-testing-play.png" alt="Festo MPS Testing Station running live in FluidSIM-P 4.5 Play Mode" width="100%" />
+      <br/><sub><strong>Testing Station (<code>-1A1</code> / <code>-2A1</code> Air Cushion / <code>-3A1</code>)</strong> — Live Play mode in <code>fl_sim_p.exe</code></sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/assets/showcase-library-collage.png" alt="FluidSIM-P 4.5 component library showcase across Pneumatic, Electrical, Digital Technique, Macros, EasyPort/DDE, GRAFCET, and Misc" width="100%" />
+  <br/><sub><strong>Full-library native renders in <code>fl_sim_p.exe</code></strong> — 6/n &amp; 8/n valves, all 25 Digital Technique logic/timer/counter blocks, composite macros (<code>twohand.ct</code>, <code>d_mod.ct</code>), EasyPort/DDE, GRAFCET, functional diagrams, bitmaps &amp; parts lists.</sub>
+</p>
+
+---
+
+## Why `fluidsim-pneumatics-mcp`?
+
+Automating desktop CAD with fragile mouse clicks breaks the moment a window moves. Hand-guessing `.ct` syntax crashes FluidSIM with Error Code 672. **`fluidsim-pneumatics-mcp`** gives AI agents a deterministic, empirically verified engineering backend instead:
+
+- **Native `.ct` Binary & Text Codec:** Full `XOR 0x9A` + LZ/RLE (`W=2048` & `W=512`) codec supporting all 4 official FluidSIM 4.5 magic prefixes, RLE ring wrap, `COPREVIEW` & `BEGIN_FSPREVIEW` preservation, anti-bomb decompression bounds, and exact inline port terminators (`EX3` silencer vs. `EX1 + S closed B T` blind plug vs. `EX4` open exhaust).
+- **210 / 210 Official `sym/*.ct` Coverage:** Single-source-of-truth registry (`src/registry/fluidsim45Registry.ts`) covering every official Pneumatic, Electrical, Digital Technique, EasyPort/DDE, GRAFCET, and Miscellaneous symbol — plus composite macros (`d_mod.ct`, `d_mod2.ct`, `twohand.ct`) and multi-domain `PLine` / `ELine` / `DLine` / `GLine` routing.
+- **Zero Coordinate Burden:** Agents specify topology, semantic `group`s, named `nets`, and `portTerminators` — the server handles ISO 1219 layout, Left-Edge channel routing, O(1) bitmap A\* orthogonal routing, collision-free label placement, and layout candidate scoring automatically.
+- **Closed-Loop Validation & Coupled Simulation:** Catch open ports, dual-spring valves, cylinder chamber shorts, opposing pilots, blocked exhausts, relay chatter, live short circuits, broken E-stops, and missed `WAIT:` dwell timings before delivering a file.
+- **Transactional Rollback & Hardened Sandbox:** Every mutating tool defaults to `overwrite: false`, stays jailed inside `--workspace`, and rolls back automatically if roundtrip, F6 visual/geometry, or F9 solver postconditions fail.
+- **Zero GUI / Zero OS Lock-in:** Runs identically in Node.js 20+ on Linux, WSL, macOS, and Windows over `stdio` or hardened loopback Streamable HTTP.
+
+---
+
+## Quick Start
+
+> **Note:** This repository is currently distributed from source (`"private": true` in `package.json`, not yet published to npm). You do **not** need FluidSIM-P installed to author, inspect, validate, simulate, or render SVG previews headlessly — only to open `.ct` files inside `fl_sim_p.exe`.
+
+### 1. Clone, install & build
 
 ```bash
-# Run headless diagnostics (checks golden fixtures, codec status, catalog counts)
-npm run mcp -- doctor --json
-
-# Inspect and verify all 6 golden FluidSIM 4.5 .ct fixtures
-npm run inspect-ct -- --check-golden
-
-# Start stdio MCP server in authoring mode
-npm run mcp -- serve --workspace ./workspace --mode authoring
-
-# Start local Streamable HTTP server cleanly (read-only by default on 127.0.0.1)
-npm run dev
-
-# Generate ready-to-paste MCP client configuration
-npm run mcp -- print-config --client vscode --workspace ./workspace
-npm run mcp -- print-config --client antigravity --workspace ./workspace
-npm run mcp -- print-config --client gemini-cli --workspace ./workspace
-npm run mcp -- print-config --client claude --workspace ./workspace
-npm run mcp -- print-config --client codex --workspace ./workspace
+git clone https://github.com/seanjethro/fluidsim-pneumatic-mcp.git
+cd fluidsim-pneumatic-mcp
+npm ci
+npm run build
 ```
 
-## Development & 8-Gate Trust Pyramid Verification
+Verify everything works locally with the built-in self-test:
 
 ```bash
-npm run typecheck
-npm test
-npm run check-arch
-npm run build
+npm run mcp -- doctor --json
+```
+
+### 2. Connect your MCP client
+
+Generate ready-to-paste config for any supported client (defaults to `--mode authoring` for `print-config`; pass `--mode read-only` to restrict mutations):
+
+```bash
+npm run mcp -- print-config --client claude      --workspace /path/to/workspace
+npm run mcp -- print-config --client vscode      --workspace /path/to/workspace
+npm run mcp -- print-config --client antigravity --workspace /path/to/workspace
+npm run mcp -- print-config --client gemini-cli  --workspace /path/to/workspace
+npm run mcp -- print-config --client codex       --workspace /path/to/workspace
+```
+
+Example `mcpServers` entry emitted for **Claude Desktop / Antigravity / Gemini CLI**:
+
+```json
+{
+  "mcpServers": {
+    "fluidsim-pneumatics-mcp": {
+      "command": "node",
+      "args": [
+        "/abs/path/to/fluidsim-pneumatic-mcp/dist/bin/fluidsim-mcp.js",
+        "serve",
+        "--workspace",
+        "/abs/path/to/workspace",
+        "--mode",
+        "authoring"
+      ]
+    }
+  }
+}
+```
+
+### 3. Optional: Local Streamable HTTP server
+
+```bash
+# Safe default: binds 127.0.0.1:3000 in read-only mode
+npm run start
+
+# Authoring mode over non-loopback hosts requires --auth-token (or FLUIDSIM_MCP_AUTH_TOKEN)
+node dist/bin/fluidsim-mcp.js serve --transport http --host 127.0.0.1 --port 3000 --workspace ./workspace --mode read-only
+```
+
+---
+
+## Example Prompts
+
+Once connected, give your agent high-level engineering goals — no pixel or mm coordinates required:
+
+> **1. Generate a complete sequence circuit**
+> *"Search the catalog for double-acting cylinders and 5/2 bistable solenoid valves, then generate an electro-pneumatic step-chain circuit at `circuits/clamp_drill.ct` for sequence `A+, B+, WAIT:500ms, B-, A-` with continuous mode and an E-stop. Verify the sequence and inspect `layoutReview`."*
+
+> **2. Audit & patch an existing FluidSIM `.ct` file**
+> *"Inspect `circuits/legacy_press.ct`, export its compact netlist, run `circuit_validate` and `circuit_verify_sequence`, and preview a non-destructive patch (`dryRun: true`) to add missing `EX3` exhaust silencers and clean up any orphaned distance rules."*
+
+> **3. Re-layout a messy drawing safely**
+> *"Run `circuit_auto_layout` on `circuits/station.ct` with `dryRun: true` to compare candidate ISO 1219 layouts against the current file. Only save with `backup: true` if collisions and crossings improve, then render SVG diagnostics with `circuit_render_svg`."*
+
+---
+
+## Complete FluidSIM-P 4.5 Library Coverage
+
+All entries live in one SSOT registry (`src/registry/fluidsim45Registry.ts`), extracted and checked directly against official FluidSIM-P 4.5 `sym/*.ct` files:
+
+| Official Source | Unique `sym/*.ct` Files | Catalog Entries | Highlights |
+| --- | ---: | ---: | --- |
+| `sym/pneu/` | **110** | **111** | Cylinders, rotary/swivel/vacuum actuators, 2/2–8/n valves, throttles, check/sequence/time-delay valves, FRLs, valve groups & `twohand.ct` macro |
+| `sym/electr/` | **50** | **52** | +24 V / 0 V rails, pushbuttons, detents, relays, TON/TOFF timers, counters, solenoids, lamps, proximity & pressure switches |
+| `sym/Digital/` | **28** | **28** | AND/OR/NOT/NAND/NOR/XOR/Buffer, flip-flops, timers, counters, shift/mux, `d_mod.ct` (8 I/O) & `d_mod2.ct` (16 I/O) macros |
+| `sym/dde/` | **6** | **6** | EasyPort / OPC / DDE I/O blocks |
+| `sym/grafcet/` | **6** | **6** | Steps, transitions, synchronization & action elements |
+| `sym/misc/` | **10** | **10** | Functional diagram, BOM / parts list, bitmap, text & frame annotations |
+| Inline terminators | — | **2** | `EX3` exhaust silencer, `EX1 + S closed B T` blind plug |
+| Built-in junctions | — | **5** | `PTriconnection` (junction & manifold), `ETriconnection`, `DTriconnection`, `GTriconnection` |
+| **Total** | **210 / 210** | **220** | **14 annotations · 3 composite macros · 4 wire domains (`PLine`, `ELine`, `DLine`, `GLine`)** |
+
+---
+
+## MCP Tools Reference (20 Tools)
+
+All tool schemas stay within a **`<32 KB`** `tools/list` budget (`circuit_render_svg` defaults to a **`128 KB`** payload budget). Every tool returns structured JSON envelopes (`{ ok, ... }` or `{ ok: false, error: { category, code, message, suggestedFix } }`).
+
+<details open>
+<summary><strong>Workspace &amp; Self-Diagnostics (3 tools · read-only)</strong></summary>
+
+| Tool | Description |
+| --- | --- |
+| `workspace_status` | Inspect workspace root, mode, catalog count, and circuit health. |
+| `catalog_search` | Search FluidSIM 4.5 component schemas, ports, and params. |
+| `fluidsim_doctor` | Run headless codec, workspace, and catalog self-tests. |
+
+</details>
+
+<details open>
+<summary><strong>Semantic Inspection (5 tools · read-only)</strong></summary>
+
+| Tool | Description |
+| --- | --- |
+| `circuit_inspect` | Compact overview of circuit components, inputs, `layoutReview`, and validation. |
+| `circuit_export_netlist` | Export compact semantic netlist (`compact-text` or `json`). |
+| `circuit_get_label_map` | Map distance rules, coils, solenoids, and broken bindings. |
+| `circuit_query_components` | Paginated filtered component lookup with params and neighbors. |
+| `circuit_render_svg` | Render SVG and inspect `layoutReview`/defects (`includeSvg=false` for counts). |
+
+</details>
+
+<details open>
+<summary><strong>Headless Authoring &amp; Refactoring (9 tools · requires <code>--mode authoring</code>)</strong></summary>
+
+| Tool | Description |
+| --- | --- |
+| `project_create` | Create a FluidSIM project folder with manifest, README, and optional starter. |
+| `circuit_create` | Create a new circuit from a template (`blank`, `pneumatic_basic`, `electro_pneumatic_24v`). |
+| `circuit_build` | Build circuit by topology (`group`/`sectionLabel`, `nets`, `portTerminators`); auto-layouts and verifies. |
+| `circuit_clone` | Clone a circuit file (optionally converting format or setting `newTitle`). |
+| `circuit_rename` | Rename or move a circuit file inside the workspace. |
+| `circuit_delete` | Delete a circuit file (requires `confirm=true`). |
+| `circuit_apply_patch` | Transactional batch patch with preflight, auto-layout, postcondition checks, and `dryRun`. |
+| `circuit_generate_from_spec` | Generate and optionally verify a pneumatic or electro-pneumatic sequence circuit. |
+| `circuit_auto_layout` | Compare and apply DIN ISO 1219 layout/routing (`dryRun=true` previews without saving). |
+
+</details>
+
+<details open>
+<summary><strong>Verification &amp; Headless Simulation (3 tools · read-only)</strong></summary>
+
+| Tool | Description |
+| --- | --- |
+| `circuit_validate` | Run static pneumatic, electrical, binding, and FluidSIM `.ct` F6/F9 checks. |
+| `circuit_simulate` | Run discrete-time coupled electrical + pneumatic simulation. |
+| `circuit_verify_sequence` | Simulate scripted inputs and verify actuator sequence and optional E-stop. |
+
+</details>
+
+---
+
+## Architecture
+
+The codebase enforces a strictly acyclic **9-level DAG** with **zero grandfathered exemptions** and **Tarjan SCC cycle detection** (`npm run check-arch`):
+
+```mermaid
+flowchart LR
+  core["core (IR v3, D4 math, errors)"] --> registry["registry (220 entries, 210 sym/*.ct)"]
+  registry --> ir["ir (net lowering, patch, preflight)"]
+  ir --> routing["routing (O(1) bitmap A*, channels)"]
+  routing --> layout["layout (ISO 1219 placement, labels)"]
+  core --> safety["safety (WorkspaceGuard, policy)"]
+  layout --> codec["codec (.ct binary, AST, DXF)"]
+  ir --> simulator["simulator (validator, pneu/elec/digital)"]
+  safety --> workflows["workflows (transactions, specGen, SVG)"]
+  codec --> workflows
+  simulator --> workflows
+  workflows --> mcp["mcp (stdio + HTTP server, 20 tools)"]
+  mcp --> bin["bin (fluidsim-mcp CLI)"]
+```
+
+- `safety`, `codec`, and `simulator` have **zero cross-imports**.
+- `src/` and `bin/` forbid stdout `console.*` leaks (`process.stderr` only) and forbid GUI, Windows COM/DDE/OPC, and native binary dependencies.
+
+---
+
+## Simulation & Honest Verification Scope
+
+We report simulation and real-app boundaries explicitly instead of masking unmodeled blocks:
+
+| Capability | Headless MCP (`circuit_simulate` / `npm run verify`) | Real FluidSIM-P 4.5 (`fl_sim_p.exe` `F9` Play) |
+| --- | --- | --- |
+| **Pneumatic & Electro-Pneumatic Core** | Full coupled discrete-time solver (cylinders, `air_motor`, 2/2–5/3 valves incl. exhaust center, throttles, check valves, `PEW` pressure switch, 24V/0V relays, TON/TOFF timers, counters, `WAIT:` dwells, IEC labels, E-stop check) | Full native solver + animation |
+| **Digital Logic Gates** | Evaluates 9 pure Boolean classes (`SourceTrueD`, `SourceFalseD`, `AndD1`, `NotD1`, `OrD1`, `NandD1`, `NorD1`, `XorD1`, `BufferD`) | Full native solver |
+| **Native C++ / Hardware Blocks** (`dde/`, `grafcet/`, sequential/timer digital blocks, proportional valves, PID/loop controllers, `d_mod`/`d_mod2` sub-sheets) | Preserves verbatim `.ct` binary/symbol semantics & emits `SIMULATION_PARTIAL_NATIVE_COMPONENT` warning | **Required** for full runtime simulation |
+| **Visual / Dialog Fidelity** | Headless ISO 1219 SVG preview (`circuit_render_svg`) — approximate text/dynamic symbol metrics | **Required** for final visual/dialog sign-off |
+
+**Real FluidSIM-P 4.5 checks recorded in this repo:**
+- Generated **Distributing Station**, **Testing Station**, and multi-domain **library showcase** `.ct` files opened cleanly in `fl_sim_p.exe` with `F9` Play and zero error popups (`twohand.ct`, `d_mod.ct`, `d_mod2.ct` = 0 Play warnings; `PVS2` and `TimerClosedP` Fatal Error Code 672 fixed; `nativeRot !== 0` double-rotation fixed on `pacc1.ct`, `l8.ct`, `gs3.ct`, `ms3.ct`, `ms6.ct`).
+- Always open mission-critical generated `.ct` files in `fl_sim_p.exe` for zoomed visual inspection, property-dialog spot checks, and live `F9` Play before lab/field deployment.
+
+---
+
+## Trust Pyramid (`npm run verify`)
+
+One cross-platform command runs all **8 mechanical gates** directly via `process.execPath` with `shell: false`:
+
+```bash
 npm run verify
 ```
+
+| # | Gate | What It Verifies |
+| --- | --- | --- |
+| 1 | `tsc --noEmit` | Strict TypeScript typechecking with zero hidden bundler gaps |
+| 2 | `esbuild` | Bundles `dist/bin/fluidsim-mcp.js` cleanly as ESM |
+| 3 | `scripts/check-architecture.ts` | 9-level DAG boundaries, Tarjan SCC = 0 cycles, zero stdout `console.*`, zero GUI/COM imports |
+| 4 | `scripts/extract-fluidsim-prototypes.ts --verify` | Metadata, gate, and registry integrity across all 220 entries (pass `--sym-dir` to assert byte-level parity against local FluidSIM `sym/*.ct`) |
+| 5 | `scripts/inspect-ct.ts --check-golden` | Decode, roundtrip, and container integrity across all 6 golden `.ct` fixtures |
+| 6 | `tsx --test src/tests/*.test.ts` | Unit tests, LZ/RLE fuzzing, exhaustive valve matrices, dual-transport MCP matrix & schema checks |
+| 7 | `bin/fluidsim-mcp.ts doctor --json` | Source CLI self-test (IR + `.ct` roundtrip + catalog + workspace) |
+| 8 | `dist/bin/fluidsim-mcp.js doctor --json` | Built bundle self-test |
+
+CI runs all 8 gates on both **`ubuntu-latest`** and **`windows-latest`** (Node 22).
+
+---
+
+## Security Model
+
+Full details live in [SECURITY.md](SECURITY.md). Highlights:
+- **Strict workspace jail:** Ancestor-level `realpathSync` across symlinks/NTFS junctions, `lstatSync` refusal on `*.bak` symlinks, rejection of Windows ADS (`:`), reserved DOS device names (`CON`, `NUL`, ...), and `..` traversal.
+- **Safe defaults:** `read-only` mode blocks all 9 mutating tools (and skips `--init-workspace` directory creation); mutating tools default to `overwrite: false`; transactional saves roll back on roundtrip/F6/F9 failure.
+- **Hardened HTTP:** Loopback-only (`127.0.0.1`) `read-only` defaults, mandatory `--auth-token` for non-loopback authoring, `Host`/`Origin` DNS-rebinding allowlist, JSON-RPC batch caps, 4 MB body limit without HTML stack traces, path-redacted `/health`, and per-IP rate limiting.
+- **DoS guards:** Linear decompression bounds (`W === 1 << indexBits` bomb rejection), CR/LF/NUL section-injection stripping, and simulation tick/snapshot validation.
+
+---
+
+## Documentation & Playbooks
+
+- [SKILL.md](SKILL.md) — Autonomous agent playbook (`plan → build → inspect layoutReview → verify → patch`)
+- [AGENTS.md](AGENTS.md) — Repository engineering rules and real-FluidSIM verification workflow
+- [docs/CT_FORMAT_4_5.md](docs/CT_FORMAT_4_5.md) — Reverse-engineered FluidSIM 4.5 `.ct` binary & text grammar (tested against 473 official files)
+- [docs/VERIFICATION_AND_SIMULATION.md](docs/VERIFICATION_AND_SIMULATION.md) — Trust Pyramid gates & headless simulation controls
+- [SECURITY.md](SECURITY.md) — Security guarantees & vulnerability reporting
+- [CONTRIBUTING.md](CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [CHANGELOG.md](CHANGELOG.md)
+
+---
+
+## Roadmap
+
+- Publish versioned npm package (`npx` zero-clone install) once API stabilizes
+- Expand headless behavioral simulation for sequential Digital Technique blocks (flip-flops, timers, counters) and proportional valves
+- Add optional golden visual regression suite & more Festo MPS station examples (Sorting, Handling, Processing)
+- Explore FluidSIM 5/6 format research while keeping 4.5 rock solid
+
+---
+
+## Contributing & License
+
+Pull requests, bug reports, and symbol-parity findings are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and the [issue templates](.github/ISSUE_TEMPLATE/bug_report.yml).
+
+Released under the [MIT License](LICENSE).
+
+> **Trademark Disclaimer:** *Festo* and *FluidSIM* are trademarks or registered trademarks of Festo SE & Co. KG. `fluidsim-pneumatics-mcp` is an independent, community-maintained open-source project and is **not** affiliated with, sponsored by, or endorsed by Festo. No proprietary Festo software binaries or installers are redistributed in this repository.
+
+<p align="center"><sub>If <code>fluidsim-pneumatics-mcp</code> saved you time building or automating FluidSIM circuits, consider starring the repository! ⭐</sub></p>
