@@ -14,7 +14,7 @@ type ParsedExpectedStep =
   | { kind: 'motions'; tokens: string[]; raw: string };
 
 function parseWaitDurationMs(raw: string): number | null {
-  const m = raw.trim().match(/^(?:WAIT|DWELL)\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*(ms|s)?$/i);
+  const m = raw.trim().match(/^(?:WAIT|DWELL|T)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)\s*(ms|s)?$/i);
   if (!m) return null;
   const val = Number(m[1]);
   if (!Number.isFinite(val) || val < 0) return null;
@@ -239,11 +239,7 @@ export function verifyCircuitSequence(
 ): SequenceVerificationResult {
   const steps = Array.isArray(assertion.expectedSequence) ? assertion.expectedSequence : [];
   const parsedSteps = parseExpectedSteps(steps);
-  const motionCountPerCycle = parsedSteps.reduce(
-    (sum, step) => sum + (step.kind === 'motions' ? step.tokens.length : 0),
-    0,
-  );
-  if (motionCountPerCycle === 0 || parsedSteps.length !== steps.length) {
+  if (!parsedSteps.some((step) => step.kind === 'motions') || parsedSteps.length !== steps.length) {
     throw new EngineeringError({
       category: 'InvalidTopology',
       code: 'EMPTY_EXPECTED_SEQUENCE',
@@ -311,43 +307,50 @@ export function verifyCircuitSequence(
 
   const verifySingleCycle = (
     startCursor: number,
-  ): { ok: boolean; nextCursor: number; cycleEndTimeMs: number | null; failIdx: number; reason?: string } => {
+    startTimeMs = 0,
+  ): { ok: boolean; nextCursor: number; cycleEndTimeMs: number | null; failIdx: number; reason?: string; incomplete?: boolean } => {
     let cursor = startCursor;
-    let cycleEndTimeMs: number | null = null;
+    let cycleEndTimeMs = startTimeMs;
 
     for (let sIdx = 0; sIdx < parsedSteps.length; sIdx++) {
       const step = parsedSteps[sIdx];
       if (step.kind === 'wait') {
-        const nextMotionStep = parsedSteps.slice(sIdx + 1).find((p): p is Extract<ParsedExpectedStep, { kind: 'motions' }> => p.kind === 'motions');
-        if (cycleEndTimeMs !== null && nextMotionStep && cursor < windows.length) {
-          const prevEnd = cycleEndTimeMs;
-          const nextStart = windows[cursor].startTimeMs;
-          const observedDwell = nextStart - prevEnd;
-          if (observedDwell < step.waitMs * 0.7) {
-            return {
-              ok: false,
-              nextCursor: cursor,
-              cycleEndTimeMs: null,
-              failIdx: sIdx,
-              reason: `Dwell step "${step.raw}" failed: expected >=${Math.round(step.waitMs * 0.7)}ms dwell before next motion, observed ${Math.round(observedDwell)}ms.`,
-            };
-          }
+        const nextStart = windows[cursor]?.startTimeMs ?? (sim.totalTicks - 1) * stepMs;
+        const observedDwell = nextStart - cycleEndTimeMs;
+        if (observedDwell < step.waitMs * 0.7) {
+          return {
+            ok: false,
+            incomplete: cursor === windows.length,
+            nextCursor: cursor,
+            cycleEndTimeMs: null,
+            failIdx: sIdx,
+            reason: `Dwell step "${step.raw}" failed: expected >=${Math.round(step.waitMs * 0.7)}ms dwell, observed ${Math.round(observedDwell)}ms.`,
+          };
         }
+        cycleEndTimeMs += Math.min(observedDwell, step.waitMs);
         continue;
       }
 
       const need = step.tokens.length;
-      if (cursor + need > sim.observedSequence.length) {
+      const slice = sim.observedSequence.slice(cursor, cursor + need);
+      if (slice.length < need) {
+        const pending = [...step.tokens];
+        const incomplete = slice.every((token) => {
+          const index = pending.indexOf(token);
+          if (index < 0) return false;
+          pending.splice(index, 1);
+          return true;
+        });
         return {
           ok: false,
           nextCursor: cursor,
           cycleEndTimeMs: null,
           failIdx: sIdx,
+          incomplete,
           reason: `Step[${sIdx}] expected "${step.raw}", but circuit produced only ${sim.observedSequence.length} motion events (stalled or waiting on sensor/valve).`,
         };
       }
 
-      const slice = sim.observedSequence.slice(cursor, cursor + need);
       const sliceWindows = windows.slice(cursor, cursor + need);
       const expectedSorted = [...step.tokens].sort();
       const observedSorted = [...slice].sort();
@@ -384,10 +387,11 @@ export function verifyCircuitSequence(
             nextCursor: cursor,
             cycleEndTimeMs: null,
             failIdx: sIdx,
+            incomplete: true,
             reason: `Step[${sIdx}] "${motion.token}" did not complete. Check the stroke or increase durationMs.`,
           };
         }
-        cycleEndTimeMs = Math.max(cycleEndTimeMs ?? 0, motion.endTimeMs);
+        cycleEndTimeMs = Math.max(cycleEndTimeMs, motion.endTimeMs);
       }
       cursor += need;
     }
@@ -399,10 +403,11 @@ export function verifyCircuitSequence(
     if (assertion.allowRepeatCycles) {
       let cursor = 0;
       const minCycles = assertion.minCycles ?? 1;
-      while (cursor + motionCountPerCycle <= sim.observedSequence.length) {
-        const res = verifySingleCycle(cursor);
+      let startTimeMs = 0;
+      while (cursor < windows.length) {
+        const res = verifySingleCycle(cursor, startTimeMs);
         if (!res.ok) {
-          if (cyclesObserved === 0) {
+          if (!res.incomplete || cyclesObserved === 0) {
             passed = false;
             mismatchIndex = res.failIdx;
             failureSummary = res.reason;
@@ -413,6 +418,7 @@ export function verifyCircuitSequence(
         if (cyclesObserved === 1 && res.cycleEndTimeMs !== null) {
           cycleTimeMs = res.cycleEndTimeMs;
         }
+        startTimeMs = res.cycleEndTimeMs ?? startTimeMs;
         cursor = res.nextCursor;
       }
 
