@@ -542,3 +542,24 @@ test('Sequence verification requires a motion to advance the cycle cursor', () =
     }
   }
 });
+
+test('Sequence verification counts only completed strokes in the clamp and press cycle', () => {
+  const expectedSequence = ['A+', 'B+', 'WAIT:500ms', 'B-', 'A-'];
+  const doc = generateCircuitFromSpec({
+    actuators: [{ label: 'A', strokeMm: 100 }, { label: 'B', strokeMm: 80 }],
+    sequence: expectedSequence,
+    controlMethod: 'electro-pneumatic-step-chain',
+  });
+  const inputs = [{ label: 'S1', action: 'press' as const, atMs: 100, durationMs: 150 }];
+  for (const allowRepeatCycles of [false, true]) {
+    const short = verifyCircuitSequence(doc, { expectedSequence, inputs, durationMs: 3000, allowRepeatCycles });
+    assert.equal(short.passed, false);
+    assert.equal(short.mismatchIndex, 4);
+    assert.equal(short.cyclesObserved, 0);
+    assert.equal(short.cycleTimeMs, null);
+    assert.match(short.failureSummary ?? '', /A-.*did not complete/);
+  }
+  const full = verifyCircuitSequence(doc, { expectedSequence, inputs, durationMs: 4000 });
+  assert.equal(full.passed, true, full.failureSummary);
+  assert.equal(full.cycleTimeMs, 3460);
+});
