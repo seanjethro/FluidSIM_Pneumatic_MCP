@@ -221,11 +221,17 @@ export function verifyCircuitSequence(
   doc: CircuitDocument,
   assertion: SequenceAssertion,
 ): SequenceVerificationResult {
-  if (!Array.isArray(assertion.expectedSequence) || assertion.expectedSequence.length === 0) {
+  const steps = Array.isArray(assertion.expectedSequence) ? assertion.expectedSequence : [];
+  const parsedSteps = parseExpectedSteps(steps);
+  const motionCountPerCycle = parsedSteps.reduce(
+    (sum, step) => sum + (step.kind === 'motions' ? step.tokens.length : 0),
+    0,
+  );
+  if (motionCountPerCycle === 0 || parsedSteps.length !== steps.length) {
     throw new EngineeringError({
       category: 'InvalidTopology',
       code: 'EMPTY_EXPECTED_SEQUENCE',
-      message: 'expectedSequence must contain at least one expected motion or dwell step.',
+      message: 'expectedSequence requires at least one motion and no empty steps.',
       offendingIds: [],
       suggestedFix: 'Provide expectedSequence such as ["A+", "A-"].',
     });
@@ -272,7 +278,6 @@ export function verifyCircuitSequence(
   });
 
   const allDiagnostics: SimDiagnostic[] = [...sim.diagnostics];
-  const parsedSteps = parseExpectedSteps(assertion.expectedSequence);
   const windows = buildMotionWindows(sim.events, sim.observedSequence);
 
   let passed = sim.completed && !sim.diagnostics.some((d) => d.severity === 'error');
@@ -367,11 +372,6 @@ export function verifyCircuitSequence(
   };
 
   if (passed) {
-    const motionCountPerCycle = parsedSteps.reduce(
-      (sum, st) => sum + (st.kind === 'motions' ? st.tokens.length : 0),
-      0,
-    );
-
     if (assertion.allowRepeatCycles) {
       let cursor = 0;
       const minCycles = assertion.minCycles ?? 1;
