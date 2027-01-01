@@ -526,3 +526,19 @@ test('coupled simulator emits EXHAUST_BLOCKED, ACTUATOR_STALLED_OVERLOAD, RELAY_
   );
 });
 
+
+test('Sequence verification requires a motion to advance the cycle cursor', () => {
+  const doc = generateCircuitFromSpec({
+    actuators: [{ label: 'A' }],
+    sequence: ['A+', 'A-'],
+    controlMethod: 'electro-pneumatic-step-chain',
+  });
+  for (const allowRepeatCycles of [false, true]) {
+    for (const expectedSequence of [['WAIT:100ms'], ['  '], ['A+', ' , ']]) {
+      assert.throws(
+        () => verifyCircuitSequence(doc, { expectedSequence, inputs: [], allowRepeatCycles }),
+        /expectedSequence/,
+      );
+    }
+  }
+});
