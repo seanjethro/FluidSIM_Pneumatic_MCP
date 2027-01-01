@@ -5,7 +5,7 @@ import type {
   SequenceVerificationResult,
   SimDiagnostic,
   SimEventRecord,
-  SimSample,
+  SimResult,
 } from '../core/simulation';
 import { simulateCircuit } from './simulator';
 
@@ -14,7 +14,7 @@ type ParsedExpectedStep =
   | { kind: 'motions'; tokens: string[]; raw: string };
 
 function parseWaitDurationMs(raw: string): number | null {
-  const m = raw.trim().match(/^(?:WAIT|DWELL)\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*(ms|s)?$/i);
+  const m = raw.trim().match(/^(?:WAIT|DWELL|T)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)\s*(ms|s)?$/i);
   if (!m) return null;
   const val = Number(m[1]);
   if (!Number.isFinite(val) || val < 0) return null;
@@ -61,52 +61,44 @@ function parseExpectedSteps(steps: readonly string[]): ParsedExpectedStep[] {
 interface MotionWindow {
   token: string;
   startTimeMs: number;
-  endTimeMs: number;
+  endTimeMs?: number;
 }
 
-function buildMotionWindows(events: readonly SimEventRecord[], observedSequence: readonly string[]): MotionWindow[] {
-  const startQueue: Array<{ token: string; timeMs: number; label: string; isExtend: boolean }> = [];
-  const endEvents: Array<{ timeMs: number; label: string; isExtend: boolean; used: boolean }> = [];
-
+function buildMotionWindows(events: readonly SimEventRecord[]): MotionWindow[] {
+  const windows: MotionWindow[] = [];
+  const active = new Map<string, MotionWindow>();
   for (const ev of events) {
-    if (ev.kind === 'cylinder_start_extend' && ev.label) {
-      startQueue.push({ token: `${ev.label}+`, timeMs: ev.timeMs, label: ev.label, isExtend: true });
-    } else if (ev.kind === 'cylinder_start_retract' && ev.label) {
-      startQueue.push({ token: `${ev.label}-`, timeMs: ev.timeMs, label: ev.label, isExtend: false });
-    } else if (ev.kind === 'cylinder_extended' && ev.label) {
-      endEvents.push({ timeMs: ev.timeMs, label: ev.label, isExtend: true, used: false });
-    } else if (ev.kind === 'cylinder_retracted' && ev.label) {
-      endEvents.push({ timeMs: ev.timeMs, label: ev.label, isExtend: false, used: false });
-    }
-  }
-
-  return observedSequence.map((tok, i) => {
-    const st = startQueue[i];
-    const startTimeMs = st?.timeMs ?? 0;
-    const match = tok.match(/^(.+?)([+-])$/);
-    const label = match ? match[1] : st?.label ?? tok;
-    const isExtend = match ? match[2] === '+' : st?.isExtend ?? true;
-    let endTimeMs = startTimeMs;
-    for (const ee of endEvents) {
-      if (!ee.used && ee.label === label && ee.isExtend === isExtend && ee.timeMs >= startTimeMs) {
-        ee.used = true;
-        endTimeMs = ee.timeMs;
-        break;
+    if (!ev.label) continue;
+    if (ev.kind === 'cylinder_start_extend' || ev.kind === 'cylinder_start_retract') {
+      // A distance switch can reverse a cylinder before it reaches the hard stop.
+      const previous = active.get(ev.componentId);
+      const token = ev.label + (ev.kind === 'cylinder_start_extend' ? '+' : '-');
+      if (previous && previous.token !== token) previous.endTimeMs = ev.timeMs;
+      const motion = { token, startTimeMs: ev.timeMs };
+      windows.push(motion);
+      active.set(ev.componentId, motion);
+    } else if (ev.kind === 'cylinder_extended' || ev.kind === 'cylinder_retracted') {
+      const motion = active.get(ev.componentId);
+      if (motion?.token === ev.label + (ev.kind === 'cylinder_extended' ? '+' : '-')) {
+        motion.endTimeMs = ev.timeMs;
+        active.delete(ev.componentId);
       }
     }
-    return { token: tok, startTimeMs, endTimeMs };
-  });
+  }
+  return windows;
 }
 
 function evaluateEStopBehavior(
   doc: CircuitDocument,
   assertion: SequenceAssertion,
+  baseline: SimResult,
   durationMs: number,
   stepMs: number,
 ): { passed: boolean; diagnostics: SimDiagnostic[]; reason?: string } {
   const estop = assertion.eStopCheck!;
+  const priorInputs = assertion.inputs.filter((inp) => inp.atMs < estop.triggerAtMs);
   const eInputs = [
-    ...assertion.inputs.filter((inp) => inp.atMs < estop.triggerAtMs),
+    ...priorInputs,
     { label: estop.label, action: 'hold' as const, atMs: estop.triggerAtMs },
   ];
 
@@ -168,52 +160,76 @@ function evaluateEStopBehavior(
   // without false-failing safe monotonic spring-return retractions to home = 0mm)
   const samples = estopSim.samples ?? [];
   const cutoffIdx = samples.findIndex((s) => s.timeMs >= cutoffMs);
-  if (cutoffIdx >= 0) {
-    const baseSample: SimSample = samples[cutoffIdx];
-    const POST_ESTOP_TOLERANCE_MM = 5.0;
-    const retractStartedSafelyBeforeCutoff = new Set<string>();
-    for (const ev of estopSim.events) {
-      if (ev.timeMs <= estop.triggerAtMs + 60 && ev.kind === 'cylinder_start_retract') {
-        retractStartedSafelyBeforeCutoff.add(ev.componentId);
-      }
+  if (cutoffIdx < 0 || cutoffIdx + 1 >= samples.length || samples.length !== estopSim.totalTicks) {
+    return {
+      passed: false,
+      diagnostics: extraDiags,
+      reason: 'E-stop unverified. Allow time after the cutoff and keep the simulation within the sample limit.',
+    };
+  }
+  const baseSample = samples[cutoffIdx];
+  const POST_ESTOP_TOLERANCE_MM = 5.0;
+  const retractStartedSafelyBeforeCutoff = new Set<string>();
+  for (const ev of estopSim.events) {
+    if (ev.timeMs <= estop.triggerAtMs + 60 && ev.kind === 'cylinder_start_retract') {
+      retractStartedSafelyBeforeCutoff.add(ev.componentId);
     }
+  }
 
-    for (let i = cutoffIdx + 1; i < samples.length; i++) {
-      const prev = samples[i - 1];
-      const cur = samples[i];
-      for (const [cid, baseCyl] of Object.entries(baseSample.cylinders)) {
-        const curCyl = cur.cylinders[cid];
-        const prevCyl = prev.cylinders[cid];
-        if (!curCyl || !prevCyl) continue;
+  for (let i = cutoffIdx + 1; i < samples.length; i++) {
+    const prev = samples[i - 1];
+    const cur = samples[i];
+    for (const [cid, baseCyl] of Object.entries(baseSample.cylinders)) {
+      const curCyl = cur.cylinders[cid];
+      const prevCyl = prev.cylinders[cid];
+      if (!curCyl || !prevCyl) continue;
 
-        // Any positive outward motion > 5mm after cutoff is always unsafe
-        const extendingDelta = curCyl.positionMm - baseCyl.positionMm;
-        if (extendingDelta > POST_ESTOP_TOLERANCE_MM) {
+      // Any positive outward motion > 5mm after cutoff is always unsafe
+      const extendingDelta = curCyl.positionMm - baseCyl.positionMm;
+      if (extendingDelta > POST_ESTOP_TOLERANCE_MM) {
+        return {
+          passed: false,
+          diagnostics: extraDiags,
+          reason: `E-stop failed: actuator ${cid} extended +${extendingDelta.toFixed(1)}mm after cutoff t=${cutoffMs}ms.`,
+        };
+      }
+
+      // Retracting motion > 5mm after cutoff is only permitted if it is a safe spring-return triggered by E-stop moving monotonically toward 0
+      const retractDelta = baseCyl.positionMm - curCyl.positionMm;
+      if (retractDelta > POST_ESTOP_TOLERANCE_MM) {
+        const safeReturn =
+          retractStartedSafelyBeforeCutoff.has(cid) &&
+          curCyl.positionMm <= prevCyl.positionMm + 0.05;
+        if (!safeReturn) {
           return {
             passed: false,
             diagnostics: extraDiags,
-            reason: `E-stop failed: actuator ${cid} extended +${extendingDelta.toFixed(1)}mm after cutoff t=${cutoffMs}ms.`,
+            reason: `E-stop failed: actuator ${cid} moved -${retractDelta.toFixed(1)}mm under active sequence motion after cutoff t=${cutoffMs}ms.`,
           };
-        }
-
-        // Retracting motion > 5mm after cutoff is only permitted if it is a safe spring-return triggered by E-stop moving monotonically toward 0
-        const retractDelta = baseCyl.positionMm - curCyl.positionMm;
-        if (retractDelta > POST_ESTOP_TOLERANCE_MM) {
-          const safeReturn =
-            retractStartedSafelyBeforeCutoff.has(cid) &&
-            curCyl.positionMm <= prevCyl.positionMm + 0.05;
-          if (!safeReturn) {
-            return {
-              passed: false,
-              diagnostics: extraDiags,
-              reason: `E-stop failed: actuator ${cid} moved -${retractDelta.toFixed(1)}mm under active sequence motion after cutoff t=${cutoffMs}ms.`,
-            };
-          }
         }
       }
     }
   }
 
+  // Compare identical input histories so omitting a later start cannot count as a stop.
+  const control = priorInputs.length === assertion.inputs.length ? baseline : simulateCircuit(doc, {
+    durationMs,
+    stepMs,
+    inputs: priorInputs,
+    supplyPressureBar: assertion.supplyPressureBar,
+    initialStateOverrides: assertion.initialStateOverrides,
+  });
+  const motionTrace = (sim: SimResult) => sim.events
+    .filter((ev) => ev.timeMs >= estop.triggerAtMs && ev.kind.startsWith('cylinder_'))
+    .map((ev) => `${ev.tick}:${ev.kind}:${ev.componentId}`);
+  const stoppedEvents = new Set(motionTrace(estopSim));
+  if (!control.completed || !motionTrace(control).some((event) => !stoppedEvents.has(event))) {
+    return {
+      passed: false,
+      diagnostics: extraDiags,
+      reason: `E-stop "${estop.label}" did not demonstrably interrupt motion. Check its label and trigger mid-cycle.`,
+    };
+  }
   return { passed: true, diagnostics: extraDiags };
 }
 
@@ -221,11 +237,13 @@ export function verifyCircuitSequence(
   doc: CircuitDocument,
   assertion: SequenceAssertion,
 ): SequenceVerificationResult {
-  if (!Array.isArray(assertion.expectedSequence) || assertion.expectedSequence.length === 0) {
+  const steps = Array.isArray(assertion.expectedSequence) ? assertion.expectedSequence : [];
+  const parsedSteps = parseExpectedSteps(steps);
+  if (!parsedSteps.some((step) => step.kind === 'motions') || parsedSteps.length !== steps.length) {
     throw new EngineeringError({
       category: 'InvalidTopology',
       code: 'EMPTY_EXPECTED_SEQUENCE',
-      message: 'expectedSequence must contain at least one expected motion or dwell step.',
+      message: 'expectedSequence requires at least one motion and no empty steps.',
       offendingIds: [],
       suggestedFix: 'Provide expectedSequence such as ["A+", "A-"].',
     });
@@ -272,8 +290,7 @@ export function verifyCircuitSequence(
   });
 
   const allDiagnostics: SimDiagnostic[] = [...sim.diagnostics];
-  const parsedSteps = parseExpectedSteps(assertion.expectedSequence);
-  const windows = buildMotionWindows(sim.events, sim.observedSequence);
+  const windows = buildMotionWindows(sim.events);
 
   let passed = sim.completed && !sim.diagnostics.some((d) => d.severity === 'error');
   let mismatchIndex: number | null = null;
@@ -290,43 +307,50 @@ export function verifyCircuitSequence(
 
   const verifySingleCycle = (
     startCursor: number,
-  ): { ok: boolean; nextCursor: number; cycleEndTimeMs: number | null; failIdx: number; reason?: string } => {
+    startTimeMs = 0,
+  ): { ok: boolean; nextCursor: number; cycleEndTimeMs: number | null; failIdx: number; reason?: string; incomplete?: boolean } => {
     let cursor = startCursor;
-    let lastGroupWindows: MotionWindow[] = [];
+    let cycleEndTimeMs = startTimeMs;
 
     for (let sIdx = 0; sIdx < parsedSteps.length; sIdx++) {
       const step = parsedSteps[sIdx];
       if (step.kind === 'wait') {
-        const nextMotionStep = parsedSteps.slice(sIdx + 1).find((p): p is Extract<ParsedExpectedStep, { kind: 'motions' }> => p.kind === 'motions');
-        if (lastGroupWindows.length > 0 && nextMotionStep && cursor < windows.length) {
-          const prevEnd = Math.max(...lastGroupWindows.map((w) => w.endTimeMs));
-          const nextStart = windows[cursor].startTimeMs;
-          const observedDwell = nextStart - prevEnd;
-          if (observedDwell < step.waitMs * 0.7) {
-            return {
-              ok: false,
-              nextCursor: cursor,
-              cycleEndTimeMs: null,
-              failIdx: sIdx,
-              reason: `Dwell step "${step.raw}" failed: expected >=${Math.round(step.waitMs * 0.7)}ms dwell before next motion, observed ${Math.round(observedDwell)}ms.`,
-            };
-          }
+        const nextStart = windows[cursor]?.startTimeMs ?? (sim.totalTicks - 1) * stepMs;
+        const observedDwell = nextStart - cycleEndTimeMs;
+        if (observedDwell < step.waitMs * 0.7) {
+          return {
+            ok: false,
+            incomplete: cursor === windows.length,
+            nextCursor: cursor,
+            cycleEndTimeMs: null,
+            failIdx: sIdx,
+            reason: `Dwell step "${step.raw}" failed: expected >=${Math.round(step.waitMs * 0.7)}ms dwell, observed ${Math.round(observedDwell)}ms.`,
+          };
         }
+        cycleEndTimeMs += Math.min(observedDwell, step.waitMs);
         continue;
       }
 
       const need = step.tokens.length;
-      if (cursor + need > sim.observedSequence.length) {
+      const slice = sim.observedSequence.slice(cursor, cursor + need);
+      if (slice.length < need) {
+        const pending = [...step.tokens];
+        const incomplete = slice.every((token) => {
+          const index = pending.indexOf(token);
+          if (index < 0) return false;
+          pending.splice(index, 1);
+          return true;
+        });
         return {
           ok: false,
           nextCursor: cursor,
           cycleEndTimeMs: null,
           failIdx: sIdx,
+          incomplete,
           reason: `Step[${sIdx}] expected "${step.raw}", but circuit produced only ${sim.observedSequence.length} motion events (stalled or waiting on sensor/valve).`,
         };
       }
 
-      const slice = sim.observedSequence.slice(cursor, cursor + need);
       const sliceWindows = windows.slice(cursor, cursor + need);
       const expectedSorted = [...step.tokens].sort();
       const observedSorted = [...slice].sort();
@@ -345,40 +369,48 @@ export function verifyCircuitSequence(
       if (need >= 2) {
         const minStart = Math.min(...sliceWindows.map((w) => w.startTimeMs));
         const maxStart = Math.max(...sliceWindows.map((w) => w.startTimeMs));
-        if (maxStart - minStart > 450) {
+        const disjoint = sliceWindows.some((w) => w.endTimeMs !== undefined && w.endTimeMs < maxStart);
+        if (disjoint || maxStart - minStart > 450) {
           return {
             ok: false,
             nextCursor: cursor,
             cycleEndTimeMs: null,
             failIdx: sIdx,
-            reason: `Simultaneous step[${sIdx}] "${step.raw}" ran sequentially (${Math.round(maxStart - minStart)}ms skew > 450ms tolerance).`,
+            reason: disjoint
+              ? `Simultaneous step[${sIdx}] "${step.raw}" failed because the strokes did not overlap.`
+              : `Simultaneous step[${sIdx}] "${step.raw}" ran sequentially (${Math.round(maxStart - minStart)}ms skew > 450ms tolerance).`,
           };
         }
       }
 
-      lastGroupWindows = sliceWindows;
+      for (const motion of sliceWindows) {
+        if (motion.endTimeMs === undefined) {
+          return {
+            ok: false,
+            nextCursor: cursor,
+            cycleEndTimeMs: null,
+            failIdx: sIdx,
+            incomplete: true,
+            reason: `Step[${sIdx}] "${motion.token}" did not complete. Check the stroke or increase durationMs.`,
+          };
+        }
+        cycleEndTimeMs = Math.max(cycleEndTimeMs, motion.endTimeMs);
+      }
       cursor += need;
     }
-
-    const cycleEndTimeMs =
-      lastGroupWindows.length > 0 ? Math.max(...lastGroupWindows.map((w) => w.endTimeMs)) : null;
 
     return { ok: true, nextCursor: cursor, cycleEndTimeMs, failIdx: -1 };
   };
 
   if (passed) {
-    const motionCountPerCycle = parsedSteps.reduce(
-      (sum, st) => sum + (st.kind === 'motions' ? st.tokens.length : 0),
-      0,
-    );
-
     if (assertion.allowRepeatCycles) {
       let cursor = 0;
       const minCycles = assertion.minCycles ?? 1;
-      while (cursor + motionCountPerCycle <= sim.observedSequence.length) {
-        const res = verifySingleCycle(cursor);
+      let startTimeMs = 0;
+      while (cursor < windows.length) {
+        const res = verifySingleCycle(cursor, startTimeMs);
         if (!res.ok) {
-          if (cyclesObserved === 0) {
+          if (!res.incomplete || cyclesObserved === 0) {
             passed = false;
             mismatchIndex = res.failIdx;
             failureSummary = res.reason;
@@ -389,6 +421,7 @@ export function verifyCircuitSequence(
         if (cyclesObserved === 1 && res.cycleEndTimeMs !== null) {
           cycleTimeMs = res.cycleEndTimeMs;
         }
+        startTimeMs = res.cycleEndTimeMs ?? startTimeMs;
         cursor = res.nextCursor;
       }
 
@@ -421,7 +454,7 @@ export function verifyCircuitSequence(
 
   let eStopVerified: boolean | undefined;
   if (assertion.eStopCheck) {
-    const eRes = evaluateEStopBehavior(doc, assertion, durationMs, stepMs);
+    const eRes = evaluateEStopBehavior(doc, assertion, sim, durationMs, stepMs);
     for (const d of eRes.diagnostics) {
       if (!allDiagnostics.some((x) => x.code === d.code && x.tick === d.tick)) {
         allDiagnostics.push(d);

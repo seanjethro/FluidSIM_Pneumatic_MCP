@@ -59,21 +59,6 @@ export function paginateWithBudget<T>(
   const limit = Math.max(1, Math.min(req.limit ?? DEFAULT_PAGE_LIMIT, 500));
   const maxBytes = Math.max(256, req.maxBytes ?? defaultMaxBytes);
 
-  if (offset >= allItems.length) {
-    const empty: PaginatedResult<T> = {
-      items: [],
-      page: {
-        total: allItems.length,
-        returned: 0,
-        nextCursor: null,
-        truncatedByBudget: false,
-        payloadBytes: 0,
-      },
-    };
-    empty.page.payloadBytes = byteLengthUtf8(empty);
-    return empty;
-  }
-
   const items: T[] = [];
   let truncatedByBudget = false;
   const overhead = 240;
@@ -112,7 +97,12 @@ export function paginateWithBudget<T>(
       payloadBytes: 0,
     },
   };
-  result.page.payloadBytes = byteLengthUtf8(result);
+  const bytesWithoutCount = byteLengthUtf8(result) - 1;
+  let digits = 1;
+  do {
+    result.page.payloadBytes = bytesWithoutCount + digits;
+    digits = String(result.page.payloadBytes).length;
+  } while (result.page.payloadBytes !== bytesWithoutCount + digits);
   return result;
 }
 

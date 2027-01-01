@@ -526,3 +526,103 @@ test('coupled simulator emits EXHAUST_BLOCKED, ACTUATOR_STALLED_OVERLOAD, RELAY_
   );
 });
 
+
+test('Sequence verification requires a motion to advance the cycle cursor', () => {
+  const doc = generateCircuitFromSpec({
+    actuators: [{ label: 'A' }],
+    sequence: ['A+', 'A-'],
+    controlMethod: 'electro-pneumatic-step-chain',
+  });
+  for (const allowRepeatCycles of [false, true]) {
+    for (const expectedSequence of [['WAIT:100ms'], ['  '], ['A+', ' , ']]) {
+      assert.throws(
+        () => verifyCircuitSequence(doc, { expectedSequence, inputs: [], allowRepeatCycles }),
+        /expectedSequence/,
+      );
+    }
+  }
+});
+
+test('Sequence verification counts only completed strokes in the clamp and press cycle', () => {
+  const expectedSequence = ['A+', 'B+', 'WAIT:500ms', 'B-', 'A-'];
+  const doc = generateCircuitFromSpec({
+    actuators: [{ label: 'A', strokeMm: 100 }, { label: 'B', strokeMm: 80 }],
+    sequence: expectedSequence,
+    controlMethod: 'electro-pneumatic-step-chain',
+  });
+  const inputs = [{ label: 'S1', action: 'press' as const, atMs: 100, durationMs: 150 }];
+  for (const allowRepeatCycles of [false, true]) {
+    const short = verifyCircuitSequence(doc, { expectedSequence, inputs, durationMs: 3000, allowRepeatCycles });
+    assert.equal(short.passed, false);
+    assert.equal(short.mismatchIndex, 4);
+    assert.equal(short.cyclesObserved, 0);
+    assert.equal(short.cycleTimeMs, null);
+    assert.match(short.failureSummary ?? '', /A-.*did not complete/);
+  }
+  const full = verifyCircuitSequence(doc, { expectedSequence, inputs, durationMs: 4000 });
+  assert.equal(full.passed, true, full.failureSummary);
+  assert.equal(full.cycleTimeMs, 3460);
+});
+
+test('E-stop verification needs a measurable interruption and a post-cutoff observation window', () => {
+  const expectedSequence = ['A+', 'A-'];
+  const doc = generateCircuitFromSpec({
+    actuators: [{ label: 'A' }],
+    sequence: expectedSequence,
+    includeEStop: true,
+    controlMethod: 'electro-pneumatic-step-chain',
+  });
+  const args = {
+    expectedSequence,
+    inputs: [{ label: 'S1', action: 'press' as const, atMs: 100, durationMs: 150 }],
+    durationMs: 4000,
+  };
+  for (const eStopCheck of [
+    { label: 'NONEXISTENT', triggerAtMs: 3500 },
+    { label: 'ESTOP', triggerAtMs: 50 },
+    { label: 'ESTOP', triggerAtMs: 3900 },
+    { label: 'ESTOP', triggerAtMs: 300, expectNoFurtherMotionsAfterMs: 3700 },
+  ]) {
+    const result = verifyCircuitSequence(doc, { ...args, eStopCheck });
+    assert.equal(result.eStopVerified, false, JSON.stringify(eStopCheck));
+    assert.equal(result.passed, false);
+    assert.match(result.failureSummary ?? '', /E-stop/);
+  }
+});
+
+test('Repeat verification rejects wrong later motions and measures leading, adjacent and trailing waits', () => {
+  const sequence = ['A+', 'B+', 'WAIT:500ms', 'B-', 'A-'];
+  const doc = generateCircuitFromSpec({
+    actuators: [{ label: 'A', strokeMm: 100 }, { label: 'B', strokeMm: 80 }],
+    sequence,
+    controlMethod: 'electro-pneumatic-step-chain',
+  });
+  const verify = (expectedSequence: string[], allowRepeatCycles = false) =>
+    verifyCircuitSequence(doc, {
+      expectedSequence, allowRepeatCycles, durationMs: 4000,
+      inputs: [{ label: 'S1', action: 'press', atMs: 100, durationMs: 150 }],
+    });
+  assert.equal(verify(['A+'], true).passed, false);
+  assert.equal(verify(['A+', 'B+', 'B-'], true).passed, false);
+  assert.equal(verify(['WAIT:6000ms', ...sequence]).passed, false);
+  assert.equal(verify([...sequence, 'WAIT:6000ms']).passed, false);
+  assert.equal(verify([...sequence, 'WAIT:500ms', 'WAIT:500ms']).passed, false);
+  const valid = verify(['A+', 'B+', 'T:0.5s', 'B-', 'A-', 'WAIT:500ms']);
+  assert.equal(valid.passed, true, valid.failureSummary);
+  assert.equal(valid.cycleTimeMs, 3960);
+});
+
+test('Simultaneous groups require overlapping travel even below the start skew limit', () => {
+  const doc = generateCircuitFromSpec({
+    actuators: [{ label: 'A', strokeMm: 20 }, { label: 'B', strokeMm: 20 }],
+    sequence: ['A+', 'WAIT:200ms', 'B+', 'B-', 'A-'],
+    controlMethod: 'electro-pneumatic-step-chain',
+  });
+  const result = verifyCircuitSequence(doc, {
+    expectedSequence: ['A+B+', 'B-', 'A-'],
+    inputs: [{ label: 'S1', action: 'press', atMs: 100, durationMs: 150 }],
+    durationMs: 5000,
+  });
+  assert.equal(result.passed, false);
+  assert.match(result.failureSummary ?? '', /overlap/);
+});

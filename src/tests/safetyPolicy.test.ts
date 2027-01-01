@@ -89,6 +89,13 @@ test('Access mode policy blocks mutating tools in read-only mode and allows them
   }
 });
 
+test('Pagination reports the final UTF-8 page size including the payloadBytes digits', () => {
+  for (const items of [[], ['é'], ['x'.repeat(891)]]) {
+    const result = paginateWithBudget(items);
+    assert.equal(result.page.payloadBytes, Buffer.byteLength(JSON.stringify(result), 'utf8'));
+  }
+});
+
 test('Cursor pagination respects limit and byte budget and raises PayloadBudgetExceeded when exceeded', () => {
   const items = Array.from({ length: 20 }, (_, i) => ({
     id: `COMP_${i}`,
