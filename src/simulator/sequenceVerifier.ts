@@ -369,13 +369,16 @@ export function verifyCircuitSequence(
       if (need >= 2) {
         const minStart = Math.min(...sliceWindows.map((w) => w.startTimeMs));
         const maxStart = Math.max(...sliceWindows.map((w) => w.startTimeMs));
-        if (maxStart - minStart > 450) {
+        const disjoint = sliceWindows.some((w) => w.endTimeMs !== undefined && w.endTimeMs < maxStart);
+        if (disjoint || maxStart - minStart > 450) {
           return {
             ok: false,
             nextCursor: cursor,
             cycleEndTimeMs: null,
             failIdx: sIdx,
-            reason: `Simultaneous step[${sIdx}] "${step.raw}" ran sequentially (${Math.round(maxStart - minStart)}ms skew > 450ms tolerance).`,
+            reason: disjoint
+              ? `Simultaneous step[${sIdx}] "${step.raw}" failed because the strokes did not overlap.`
+              : `Simultaneous step[${sIdx}] "${step.raw}" ran sequentially (${Math.round(maxStart - minStart)}ms skew > 450ms tolerance).`,
           };
         }
       }
