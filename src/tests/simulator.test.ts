@@ -611,3 +611,18 @@ test('Repeat verification rejects wrong later motions and measures leading, adja
   assert.equal(valid.passed, true, valid.failureSummary);
   assert.equal(valid.cycleTimeMs, 3960);
 });
+
+test('Simultaneous groups require overlapping travel even below the start skew limit', () => {
+  const doc = generateCircuitFromSpec({
+    actuators: [{ label: 'A', strokeMm: 20 }, { label: 'B', strokeMm: 20 }],
+    sequence: ['A+', 'WAIT:200ms', 'B+', 'B-', 'A-'],
+    controlMethod: 'electro-pneumatic-step-chain',
+  });
+  const result = verifyCircuitSequence(doc, {
+    expectedSequence: ['A+B+', 'B-', 'A-'],
+    inputs: [{ label: 'S1', action: 'press', atMs: 100, durationMs: 150 }],
+    durationMs: 5000,
+  });
+  assert.equal(result.passed, false);
+  assert.match(result.failureSummary ?? '', /overlap/);
+});
