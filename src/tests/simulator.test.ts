@@ -589,3 +589,25 @@ test('E-stop verification needs a measurable interruption and a post-cutoff obse
     assert.match(result.failureSummary ?? '', /E-stop/);
   }
 });
+
+test('Repeat verification rejects wrong later motions and measures leading, adjacent and trailing waits', () => {
+  const sequence = ['A+', 'B+', 'WAIT:500ms', 'B-', 'A-'];
+  const doc = generateCircuitFromSpec({
+    actuators: [{ label: 'A', strokeMm: 100 }, { label: 'B', strokeMm: 80 }],
+    sequence,
+    controlMethod: 'electro-pneumatic-step-chain',
+  });
+  const verify = (expectedSequence: string[], allowRepeatCycles = false) =>
+    verifyCircuitSequence(doc, {
+      expectedSequence, allowRepeatCycles, durationMs: 4000,
+      inputs: [{ label: 'S1', action: 'press', atMs: 100, durationMs: 150 }],
+    });
+  assert.equal(verify(['A+'], true).passed, false);
+  assert.equal(verify(['A+', 'B+', 'B-'], true).passed, false);
+  assert.equal(verify(['WAIT:6000ms', ...sequence]).passed, false);
+  assert.equal(verify([...sequence, 'WAIT:6000ms']).passed, false);
+  assert.equal(verify([...sequence, 'WAIT:500ms', 'WAIT:500ms']).passed, false);
+  const valid = verify(['A+', 'B+', 'T:0.5s', 'B-', 'A-', 'WAIT:500ms']);
+  assert.equal(valid.passed, true, valid.failureSummary);
+  assert.equal(valid.cycleTimeMs, 3960);
+});
