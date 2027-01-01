@@ -61,41 +61,31 @@ function parseExpectedSteps(steps: readonly string[]): ParsedExpectedStep[] {
 interface MotionWindow {
   token: string;
   startTimeMs: number;
-  endTimeMs: number;
+  endTimeMs?: number;
 }
 
-function buildMotionWindows(events: readonly SimEventRecord[], observedSequence: readonly string[]): MotionWindow[] {
-  const startQueue: Array<{ token: string; timeMs: number; label: string; isExtend: boolean }> = [];
-  const endEvents: Array<{ timeMs: number; label: string; isExtend: boolean; used: boolean }> = [];
-
+function buildMotionWindows(events: readonly SimEventRecord[]): MotionWindow[] {
+  const windows: MotionWindow[] = [];
+  const active = new Map<string, MotionWindow>();
   for (const ev of events) {
-    if (ev.kind === 'cylinder_start_extend' && ev.label) {
-      startQueue.push({ token: `${ev.label}+`, timeMs: ev.timeMs, label: ev.label, isExtend: true });
-    } else if (ev.kind === 'cylinder_start_retract' && ev.label) {
-      startQueue.push({ token: `${ev.label}-`, timeMs: ev.timeMs, label: ev.label, isExtend: false });
-    } else if (ev.kind === 'cylinder_extended' && ev.label) {
-      endEvents.push({ timeMs: ev.timeMs, label: ev.label, isExtend: true, used: false });
-    } else if (ev.kind === 'cylinder_retracted' && ev.label) {
-      endEvents.push({ timeMs: ev.timeMs, label: ev.label, isExtend: false, used: false });
-    }
-  }
-
-  return observedSequence.map((tok, i) => {
-    const st = startQueue[i];
-    const startTimeMs = st?.timeMs ?? 0;
-    const match = tok.match(/^(.+?)([+-])$/);
-    const label = match ? match[1] : st?.label ?? tok;
-    const isExtend = match ? match[2] === '+' : st?.isExtend ?? true;
-    let endTimeMs = startTimeMs;
-    for (const ee of endEvents) {
-      if (!ee.used && ee.label === label && ee.isExtend === isExtend && ee.timeMs >= startTimeMs) {
-        ee.used = true;
-        endTimeMs = ee.timeMs;
-        break;
+    if (!ev.label) continue;
+    if (ev.kind === 'cylinder_start_extend' || ev.kind === 'cylinder_start_retract') {
+      // A distance switch can reverse a cylinder before it reaches the hard stop.
+      const previous = active.get(ev.componentId);
+      const token = ev.label + (ev.kind === 'cylinder_start_extend' ? '+' : '-');
+      if (previous && previous.token !== token) previous.endTimeMs = ev.timeMs;
+      const motion = { token, startTimeMs: ev.timeMs };
+      windows.push(motion);
+      active.set(ev.componentId, motion);
+    } else if (ev.kind === 'cylinder_extended' || ev.kind === 'cylinder_retracted') {
+      const motion = active.get(ev.componentId);
+      if (motion?.token === ev.label + (ev.kind === 'cylinder_extended' ? '+' : '-')) {
+        motion.endTimeMs = ev.timeMs;
+        active.delete(ev.componentId);
       }
     }
-    return { token: tok, startTimeMs, endTimeMs };
-  });
+  }
+  return windows;
 }
 
 function evaluateEStopBehavior(
@@ -278,7 +268,7 @@ export function verifyCircuitSequence(
   });
 
   const allDiagnostics: SimDiagnostic[] = [...sim.diagnostics];
-  const windows = buildMotionWindows(sim.events, sim.observedSequence);
+  const windows = buildMotionWindows(sim.events);
 
   let passed = sim.completed && !sim.diagnostics.some((d) => d.severity === 'error');
   let mismatchIndex: number | null = null;
@@ -297,14 +287,14 @@ export function verifyCircuitSequence(
     startCursor: number,
   ): { ok: boolean; nextCursor: number; cycleEndTimeMs: number | null; failIdx: number; reason?: string } => {
     let cursor = startCursor;
-    let lastGroupWindows: MotionWindow[] = [];
+    let cycleEndTimeMs: number | null = null;
 
     for (let sIdx = 0; sIdx < parsedSteps.length; sIdx++) {
       const step = parsedSteps[sIdx];
       if (step.kind === 'wait') {
         const nextMotionStep = parsedSteps.slice(sIdx + 1).find((p): p is Extract<ParsedExpectedStep, { kind: 'motions' }> => p.kind === 'motions');
-        if (lastGroupWindows.length > 0 && nextMotionStep && cursor < windows.length) {
-          const prevEnd = Math.max(...lastGroupWindows.map((w) => w.endTimeMs));
+        if (cycleEndTimeMs !== null && nextMotionStep && cursor < windows.length) {
+          const prevEnd = cycleEndTimeMs;
           const nextStart = windows[cursor].startTimeMs;
           const observedDwell = nextStart - prevEnd;
           if (observedDwell < step.waitMs * 0.7) {
@@ -361,12 +351,20 @@ export function verifyCircuitSequence(
         }
       }
 
-      lastGroupWindows = sliceWindows;
+      for (const motion of sliceWindows) {
+        if (motion.endTimeMs === undefined) {
+          return {
+            ok: false,
+            nextCursor: cursor,
+            cycleEndTimeMs: null,
+            failIdx: sIdx,
+            reason: `Step[${sIdx}] "${motion.token}" did not complete. Check the stroke or increase durationMs.`,
+          };
+        }
+        cycleEndTimeMs = Math.max(cycleEndTimeMs ?? 0, motion.endTimeMs);
+      }
       cursor += need;
     }
-
-    const cycleEndTimeMs =
-      lastGroupWindows.length > 0 ? Math.max(...lastGroupWindows.map((w) => w.endTimeMs)) : null;
 
     return { ok: true, nextCursor: cursor, cycleEndTimeMs, failIdx: -1 };
   };
