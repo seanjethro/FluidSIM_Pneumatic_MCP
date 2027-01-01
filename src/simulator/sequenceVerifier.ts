@@ -5,7 +5,7 @@ import type {
   SequenceVerificationResult,
   SimDiagnostic,
   SimEventRecord,
-  SimSample,
+  SimResult,
 } from '../core/simulation';
 import { simulateCircuit } from './simulator';
 
@@ -91,12 +91,14 @@ function buildMotionWindows(events: readonly SimEventRecord[]): MotionWindow[] {
 function evaluateEStopBehavior(
   doc: CircuitDocument,
   assertion: SequenceAssertion,
+  baseline: SimResult,
   durationMs: number,
   stepMs: number,
 ): { passed: boolean; diagnostics: SimDiagnostic[]; reason?: string } {
   const estop = assertion.eStopCheck!;
+  const priorInputs = assertion.inputs.filter((inp) => inp.atMs < estop.triggerAtMs);
   const eInputs = [
-    ...assertion.inputs.filter((inp) => inp.atMs < estop.triggerAtMs),
+    ...priorInputs,
     { label: estop.label, action: 'hold' as const, atMs: estop.triggerAtMs },
   ];
 
@@ -158,52 +160,76 @@ function evaluateEStopBehavior(
   // without false-failing safe monotonic spring-return retractions to home = 0mm)
   const samples = estopSim.samples ?? [];
   const cutoffIdx = samples.findIndex((s) => s.timeMs >= cutoffMs);
-  if (cutoffIdx >= 0) {
-    const baseSample: SimSample = samples[cutoffIdx];
-    const POST_ESTOP_TOLERANCE_MM = 5.0;
-    const retractStartedSafelyBeforeCutoff = new Set<string>();
-    for (const ev of estopSim.events) {
-      if (ev.timeMs <= estop.triggerAtMs + 60 && ev.kind === 'cylinder_start_retract') {
-        retractStartedSafelyBeforeCutoff.add(ev.componentId);
-      }
+  if (cutoffIdx < 0 || cutoffIdx + 1 >= samples.length || samples.length !== estopSim.totalTicks) {
+    return {
+      passed: false,
+      diagnostics: extraDiags,
+      reason: 'E-stop unverified. Allow time after the cutoff and keep the simulation within the sample limit.',
+    };
+  }
+  const baseSample = samples[cutoffIdx];
+  const POST_ESTOP_TOLERANCE_MM = 5.0;
+  const retractStartedSafelyBeforeCutoff = new Set<string>();
+  for (const ev of estopSim.events) {
+    if (ev.timeMs <= estop.triggerAtMs + 60 && ev.kind === 'cylinder_start_retract') {
+      retractStartedSafelyBeforeCutoff.add(ev.componentId);
     }
+  }
 
-    for (let i = cutoffIdx + 1; i < samples.length; i++) {
-      const prev = samples[i - 1];
-      const cur = samples[i];
-      for (const [cid, baseCyl] of Object.entries(baseSample.cylinders)) {
-        const curCyl = cur.cylinders[cid];
-        const prevCyl = prev.cylinders[cid];
-        if (!curCyl || !prevCyl) continue;
+  for (let i = cutoffIdx + 1; i < samples.length; i++) {
+    const prev = samples[i - 1];
+    const cur = samples[i];
+    for (const [cid, baseCyl] of Object.entries(baseSample.cylinders)) {
+      const curCyl = cur.cylinders[cid];
+      const prevCyl = prev.cylinders[cid];
+      if (!curCyl || !prevCyl) continue;
 
-        // Any positive outward motion > 5mm after cutoff is always unsafe
-        const extendingDelta = curCyl.positionMm - baseCyl.positionMm;
-        if (extendingDelta > POST_ESTOP_TOLERANCE_MM) {
+      // Any positive outward motion > 5mm after cutoff is always unsafe
+      const extendingDelta = curCyl.positionMm - baseCyl.positionMm;
+      if (extendingDelta > POST_ESTOP_TOLERANCE_MM) {
+        return {
+          passed: false,
+          diagnostics: extraDiags,
+          reason: `E-stop failed: actuator ${cid} extended +${extendingDelta.toFixed(1)}mm after cutoff t=${cutoffMs}ms.`,
+        };
+      }
+
+      // Retracting motion > 5mm after cutoff is only permitted if it is a safe spring-return triggered by E-stop moving monotonically toward 0
+      const retractDelta = baseCyl.positionMm - curCyl.positionMm;
+      if (retractDelta > POST_ESTOP_TOLERANCE_MM) {
+        const safeReturn =
+          retractStartedSafelyBeforeCutoff.has(cid) &&
+          curCyl.positionMm <= prevCyl.positionMm + 0.05;
+        if (!safeReturn) {
           return {
             passed: false,
             diagnostics: extraDiags,
-            reason: `E-stop failed: actuator ${cid} extended +${extendingDelta.toFixed(1)}mm after cutoff t=${cutoffMs}ms.`,
+            reason: `E-stop failed: actuator ${cid} moved -${retractDelta.toFixed(1)}mm under active sequence motion after cutoff t=${cutoffMs}ms.`,
           };
-        }
-
-        // Retracting motion > 5mm after cutoff is only permitted if it is a safe spring-return triggered by E-stop moving monotonically toward 0
-        const retractDelta = baseCyl.positionMm - curCyl.positionMm;
-        if (retractDelta > POST_ESTOP_TOLERANCE_MM) {
-          const safeReturn =
-            retractStartedSafelyBeforeCutoff.has(cid) &&
-            curCyl.positionMm <= prevCyl.positionMm + 0.05;
-          if (!safeReturn) {
-            return {
-              passed: false,
-              diagnostics: extraDiags,
-              reason: `E-stop failed: actuator ${cid} moved -${retractDelta.toFixed(1)}mm under active sequence motion after cutoff t=${cutoffMs}ms.`,
-            };
-          }
         }
       }
     }
   }
 
+  // Compare identical input histories so omitting a later start cannot count as a stop.
+  const control = priorInputs.length === assertion.inputs.length ? baseline : simulateCircuit(doc, {
+    durationMs,
+    stepMs,
+    inputs: priorInputs,
+    supplyPressureBar: assertion.supplyPressureBar,
+    initialStateOverrides: assertion.initialStateOverrides,
+  });
+  const motionTrace = (sim: SimResult) => sim.events
+    .filter((ev) => ev.timeMs >= estop.triggerAtMs && ev.kind.startsWith('cylinder_'))
+    .map((ev) => `${ev.tick}:${ev.kind}:${ev.componentId}`);
+  const stoppedEvents = new Set(motionTrace(estopSim));
+  if (!control.completed || !motionTrace(control).some((event) => !stoppedEvents.has(event))) {
+    return {
+      passed: false,
+      diagnostics: extraDiags,
+      reason: `E-stop "${estop.label}" did not demonstrably interrupt motion. Check its label and trigger mid-cycle.`,
+    };
+  }
   return { passed: true, diagnostics: extraDiags };
 }
 
@@ -419,7 +445,7 @@ export function verifyCircuitSequence(
 
   let eStopVerified: boolean | undefined;
   if (assertion.eStopCheck) {
-    const eRes = evaluateEStopBehavior(doc, assertion, durationMs, stepMs);
+    const eRes = evaluateEStopBehavior(doc, assertion, sim, durationMs, stepMs);
     for (const d of eRes.diagnostics) {
       if (!allDiagnostics.some((x) => x.code === d.code && x.tick === d.tick)) {
         allDiagnostics.push(d);
