@@ -563,3 +563,29 @@ test('Sequence verification counts only completed strokes in the clamp and press
   assert.equal(full.passed, true, full.failureSummary);
   assert.equal(full.cycleTimeMs, 3460);
 });
+
+test('E-stop verification needs a measurable interruption and a post-cutoff observation window', () => {
+  const expectedSequence = ['A+', 'A-'];
+  const doc = generateCircuitFromSpec({
+    actuators: [{ label: 'A' }],
+    sequence: expectedSequence,
+    includeEStop: true,
+    controlMethod: 'electro-pneumatic-step-chain',
+  });
+  const args = {
+    expectedSequence,
+    inputs: [{ label: 'S1', action: 'press' as const, atMs: 100, durationMs: 150 }],
+    durationMs: 4000,
+  };
+  for (const eStopCheck of [
+    { label: 'NONEXISTENT', triggerAtMs: 3500 },
+    { label: 'ESTOP', triggerAtMs: 50 },
+    { label: 'ESTOP', triggerAtMs: 3900 },
+    { label: 'ESTOP', triggerAtMs: 300, expectNoFurtherMotionsAfterMs: 3700 },
+  ]) {
+    const result = verifyCircuitSequence(doc, { ...args, eStopCheck });
+    assert.equal(result.eStopVerified, false, JSON.stringify(eStopCheck));
+    assert.equal(result.passed, false);
+    assert.match(result.failureSummary ?? '', /E-stop/);
+  }
+});
